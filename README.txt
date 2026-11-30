@@ -36,3 +36,13 @@ KNOWN LIMITS
   - This build was verified with headless logic tests and a real-browser UI test, but the 3D scene itself
     could not be rendered on a GPU in my sandbox. If something looks off on your phone, send a screenshot.
   - Bots move on the ground floor; you can climb roofs and garage decks (they will shoot up at you).
+
+v1.1 fixes
+- Bots/characters now hold guns with TWO hands (left-hand IK), run upright (aim pose on the torso, run cycle on the legs), and every avatar (Soldier/Cop/Hero/Mannequin) faces the same way as its gun.
+- First-person arms are the real arms of your selected avatar GLB (no more JS-made arms).
+- Third-person camera: press V (or the person icon, top right) to switch view.
+- Audio: fixed the non-finite AudioParam error.
+
+v1.2: performance + update fixes
+- Auto quality per device (phones start on LOW), automatic resolution scaling while playing, half-rate shadows limited to nearby buildings, bloom/MSAA only on HIGH, distant bots animate less often.
+- Settings > Graphics can still be changed manually. Version shows bottom-left in the lobby (v1.2.0). If you still see an older number, clear site data / reinstall the PWA.

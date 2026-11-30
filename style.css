@@ -136,3 +136,6 @@ body.touch .fire2{bottom:calc(150px*var(--u) + var(--sb))}
 body.touch #weapon{right:calc(290px*var(--u))}
 #hud>.ibtn,#hud>.act{pointer-events:auto}
 body:not(.touch) #hud>.act{pointer-events:none}
+.ibtn.top.view{right:calc(60px*var(--u) + 12px + var(--sr))}
+
+#ver{position:fixed;left:calc(8px + var(--sl,0px));bottom:calc(4px + var(--sb,0px));font:600 10px/1 system-ui,sans-serif;color:rgba(236,234,226,.45);z-index:2;pointer-events:none}body.playing #ver{display:none}

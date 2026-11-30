@@ -1,5 +1,5 @@
 /* Dead Metro service worker: offline shell + runtime caching of models. Bump VER when you update files. */
-const VER = 'deadmetro-v1.0.0';
+const VER = 'deadmetro-v1.2.0';
 const CORE = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   './assets/UAL1_Standard.glb', './assets/guns/pistol.glb', './assets/guns/revolver.glb', './assets/guns/smg.glb', './assets/guns/ar1.glb', './assets/guns/ar2.glb', './assets/guns/bullpup.glb', './assets/guns/shotgun.glb', './assets/guns/sniper.glb',
   './assets/ships/ship1.glb', './assets/ships/ship2.glb', './assets/ships/ship3.glb', './assets/ships/ship4.glb', './assets/ships/ship5.glb'];
