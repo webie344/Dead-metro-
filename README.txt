@@ -5,13 +5,10 @@ First-person city battle for the browser (three.js r160 from jsDelivr, no build 
 FILES
   index.html  style.css  app.js          the game (as requested: 3 files)
   manifest.webmanifest  sw.js  icons/    makes it installable from Chrome (Add to Home screen / Install app)
-  assets/UAL1_Standard.glb               mannequin = every bot
   assets/guns/*.glb                      8 weapons converted from your Quaternius gun pack
   assets/ships/*.glb                     5 ships from your spaceship pack (crashed set pieces + patrol ships)
-  assets/avatars/cop.glb, hero.glb       selectable lobby operators (OPERATOR tab)
 
 YOUR OWN FILES (optional, just drop them in)
-  assets/Soldier.glb    -> appears as "Soldier" in the OPERATOR tab
   assets/car.glb        -> export your Skoda .blend as GLB (Blender: File > Export > glTF 2.0, .glb) and every
                            parked car in the city is swapped for it (scaled to ~4.4 m, burnt cars are darkened)
 
@@ -46,3 +43,11 @@ v1.1 fixes
 v1.2: performance + update fixes
 - Auto quality per device (phones start on LOW), automatic resolution scaling while playing, half-rate shadows limited to nearby buildings, bloom/MSAA only on HIGH, distant bots animate less often.
 - Settings > Graphics can still be changed manually. Version shows bottom-left in the lobby (v1.2.0). If you still see an older number, clear site data / reinstall the PWA.
+
+
+v1.3: custom characters + moves
+- GLB mannequin/avatars REMOVED (they caused the lag). Every character is now built from code (light merged meshes), so graphics are back on HIGH by default.
+- Operator tab: full customiser (skin, hair style/colour, headwear, face gear, top, shirt/trouser/vest colour, vest, backpack), 5 presets + Random.
+- Guns are the same GLBs but smaller on characters.
+- New moves: sprint-slide, PRONE (Z / button), DODGE ROLL (Alt or X / button, 1.5s cooldown, brief invulnerability), dolphin dive (sprint then prone), jump/land, mantle, throw, reload, hit-flinch, 4 death animations.
+- 11 enemy types: Rifleman, Rusher, Heavy, Marksman, Riot (shield), Phantom, Medic (heals), Juggernaut (boss), Scout, Commando, Bandit. They slide, roll, hop, crouch and go prone.

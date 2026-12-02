@@ -14,9 +14,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 const CFG = {
-  VERSION: '1.2.0',
-  MANNEQUIN: './assets/UAL1_Standard.glb',
-  SOLDIER: ['./assets/Soldier.glb', './Soldier.glb'],      // optional lobby avatar (your file)
+  VERSION: '1.3.0',
   GUN_DIR: './assets/guns/', SHIP_DIR: './assets/ships/',
   HALF: 116,                 // playable city is 232 x 232 m
   EYE: 1.64, EYE_CROUCH: 1.0, EYE_SLIDE: 0.8, HEIGHT: 1.8, RADIUS: 0.36, STEP: 0.56,
@@ -44,7 +42,7 @@ const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 /* Global game state */
 const G = {
   state: 'boot', t: 0, scene: null, camera: null, renderer: null, composer: null, bloom: null, grain: null,
-  assets: { mannequin: null, soldier: null, guns: {}, ships: {} },
+  assets: { guns: {}, ships: {} },
   profile: null, settings: null, quality: 'medium', world: null, match: null, player: null, bots: [], hud: null, snd: null, fx: null,
 };
 
@@ -53,15 +51,15 @@ const DEFAULT_PROFILE = {
   name: 'Operator', xp: 0, kills: 0, deaths: 0, matches: 0, wins: 0,
   primary: 'ar1', secondary: 'pistol', perks: ['juggernaut', 'quickfix', 'scavenger'], equip: ['frag', 'medkit'],
   camo: 0, mode: 'tdm', diff: 1,
+  look: null,
 };
-const DEFAULT_SETTINGS = { quality: TOUCH ? 'medium' : 'high', sens: 1, fov: 78, brightness: 1.05, volume: 0.9, haptics: true, invertY: false, autoFire: false, showFps: false };
+const DEFAULT_SETTINGS = { quality: 'high', sens: 1, fov: 78, brightness: 1.05, volume: 0.9, haptics: true, invertY: false, autoFire: false, showFps: false };
 function loadJSON(k, d) { try { return Object.assign({}, d, JSON.parse(localStorage.getItem(k) || '{}')); } catch { return { ...d }; } }
 function saveJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
 G.profile = loadJSON('dm_profile', DEFAULT_PROFILE);
 G.settings = loadJSON('dm_settings', DEFAULT_SETTINGS);
-if (G.settings.qv !== 2) {            // v1.2: pick a quality that suits the device (old saved 'high/medium' made phones lag)
-  const mem = navigator.deviceMemory || 4, cores = navigator.hardwareConcurrency || 4;
-  G.settings.quality = TOUCH ? (mem >= 8 && cores >= 8 ? 'medium' : 'low') : (mem >= 8 && cores >= 8 ? 'high' : 'medium'); G.settings.qv = 2; try { localStorage.setItem('dm_settings', JSON.stringify(G.settings)); } catch {}
+if (G.settings.qv !== 3) {            // v1.3: graphics back up (characters are cheap now, adaptive resolution protects the frame rate)
+  G.settings.quality = TOUCH ? 'high' : 'high'; G.settings.qv = 3; try { localStorage.setItem('dm_settings', JSON.stringify(G.settings)); } catch {}
 }
 G.dyn = 1;
 const saveProfile = () => saveJSON('dm_profile', G.profile);
@@ -113,159 +111,326 @@ const CAMOS = [
 const TEAM_COL = { blue: 0x3f78c4, red: 0xc4493f };
 const GUN_TMPL = {};   // per-weapon normalised template info (built after assets load)
 const killMsgs = ['ELIMINATED', 'DOWN', 'DROPPED', 'TAKEN OUT', 'SMOKED'];
-// Character rig: clones the Quaternius mannequin, tints it, plays whole clips with cross-fades.
 
-
-const ALIAS = {
-  // canonical (mannequin / UAL) names -> Soldier.glb clip names
-  soldier: { Idle_Loop: 'Idle', Idle_Torch_Loop: 'Idle_Gun', Walk_Loop: 'Walk', Jog_Fwd_Loop: 'Run', Sprint_Loop: 'Run', Crouch_Idle_Loop: 'Idle_Gun', Crouch_Fwd_Loop: 'Walk', Fixing_Kneeling: 'Interact', PickUp_Table: 'Interact', Hit_Chest: 'HitRecieve', Hit_Head: 'HitRecieve_2', Death01: 'Death', Punch_Cross: 'Punch_Right', Punch_Jab: 'Punch_Left', Sitting_Idle_Loop: 'Idle_Neutral', Idle_Talking_Loop: 'Idle_Neutral' },
-  // Soldier names -> mannequin clips (used when Soldier.glb is missing and the mannequin stands in)
-  ual: { Idle: 'Idle_Loop', Walk: 'Walk_Loop', Run: 'Jog_Fwd_Loop', Run_Back: 'Walk_Loop', Run_Left: 'Jog_Fwd_Loop', Run_Right: 'Jog_Fwd_Loop', Idle_Gun: 'Pistol_Idle_Loop', Idle_Gun_Pointing: 'Pistol_Aim_Neutral', Idle_Gun_Shoot: 'Pistol_Shoot', Gun_Shoot: 'Pistol_Shoot', Run_Shoot: 'Jog_Fwd_Loop', HitRecieve: 'Hit_Chest', HitRecieve_2: 'Hit_Head', Death: 'Death01', Punch_Right: 'Punch_Cross', Punch_Left: 'Punch_Jab', Kick_Right: 'Punch_Cross', Kick_Left: 'Punch_Jab', Idle_Neutral: 'Idle_Loop', Wave: 'Idle_Talking_Loop' },
+/* ============================ ENEMY / SQUAD ARCHETYPES ============================
+   Every bot gets one of these. They differ in silhouette, gear, health, speed, weapon pool and tricks. */
+const ARCH = {
+  grunt:    { name: 'Rifleman',   w: 4,   scale: 1.0,  bulk: 1.0,  hp: 100, spd: 1.0,  weapons: ['ar1', 'ar2', 'bullpup'], traits: [],                       look: { vest: true }, hats: ['helmet', 'cap', 'beanie', 'none'] },
+  rusher:   { name: 'Rusher',     w: 2.4, scale: 0.97, bulk: 0.96, hp: 85,  spd: 1.3,  weapons: ['smg', 'shotgun'],        traits: ['slide', 'roll', 'hop'], look: { shirtStyle: 'hoodie', hat: 'bandana', face: 'mask', vest: false, gloves: '#2a2a2e' }, opt: { holster: true } },
+  heavy:    { name: 'Heavy',      w: 1.6, scale: 1.1,  bulk: 1.28, hp: 200, spd: 0.8,  weapons: ['ar1', 'bullpup'],        traits: ['armor'],                look: { hat: 'helmet', vest: true, pack: true, shirtStyle: 'jacket' }, opt: { plates: '#454b52', pad: '#3a4046', kneepad: '#30353a', elbow: '#30353a' } },
+  marksman: { name: 'Marksman',   w: 1.3, scale: 1.0,  bulk: 0.98, hp: 85,  spd: 0.95, weapons: ['sniper', 'bullpup'],     traits: ['prone', 'crouch'],      look: { hat: 'hood', hatC: '#4b5a2e', face: 'mask', shirtStyle: 'hoodie', vest: false, pants: '#4a4f3c' }, opt: { ghillie: true, longSleeve: true } },
+  riot:     { name: 'Riot',       w: 1.1, scale: 1.07, bulk: 1.15, hp: 160, spd: 0.88, weapons: ['shotgun', 'smg'],        traits: ['shield'],               look: { hat: 'helmet', hatC: '#22303c', vest: true, shirtStyle: 'jacket' }, opt: { visor: '#1d2a38', shield: '#3b4a5a', pad: '#26303a', kneepad: '#26303a', shieldFront: true } },
+  phantom:  { name: 'Phantom',    w: 1.2, scale: 1.0,  bulk: 0.94, hp: 75,  spd: 1.38, weapons: ['smg', 'ar2'],            traits: ['roll', 'slide', 'hop'], look: { hat: 'hood', hatC: '#15161a', face: 'mask', pants: '#15161a', vest: false, shirtStyle: 'jacket', gloves: '#101012', boots: '#101012', hair: 'none' }, opt: { glowEyes: '#38e8ff', shirtFix: '#17181c' } },
+  medic:    { name: 'Medic',      w: 1.2, scale: 1.0,  bulk: 1.0,  hp: 110, spd: 1.0,  weapons: ['smg', 'ar2'],            traits: ['heal'],                 look: { hat: 'cap', hatC: '#e6e6e6', vest: true, vestC: '#d8dde0', pack: true }, opt: { cross: true } },
+  juggernaut: { name: 'Juggernaut', w: 0.35, scale: 1.26, bulk: 1.55, hp: 420, spd: 0.68, weapons: ['shotgun', 'ar1', 'bullpup'], traits: ['armor', 'boss'], look: { hat: 'helmet', hatC: '#2c3034', vest: true, vestC: '#2c3034', shirtStyle: 'jacket', gloves: '#111', boots: '#111' }, opt: { plates: '#2f3338', pad: '#3a3f45', elbow: '#3a3f45', guard: '#30353a', kneepad: '#3a3f45', slit: true, longSleeve: true } },
+  scout:    { name: 'Scout',      w: 1.6, scale: 0.93, bulk: 0.9,  hp: 80,  spd: 1.2,  weapons: ['revolver', 'smg', 'pistol'], traits: ['roll'],              look: { hat: 'cap', face: 'goggles', shirtStyle: 'jacket', vest: false }, opt: { cargo: true, lens: '#7fe0ff' } },
+  commando: { name: 'Commando',   w: 1.0, scale: 1.04, bulk: 1.06, hp: 145, spd: 1.12, weapons: ['bullpup', 'ar2', 'ar1'], traits: ['roll', 'armor', 'elite'], look: { hat: 'helmet', hatC: '#2b2f26', face: 'mask', vest: true, vestC: '#2b2f26', pack: true, shirtStyle: 'jacket' }, opt: { nvg: true, kneepad: '#22261e', pad: '#22261e', holster: true } },
+  bandit:   { name: 'Bandit',     w: 2.0, scale: 1.0,  bulk: 1.04, hp: 95,  spd: 1.05, weapons: ['ar1', 'shotgun', 'smg', 'revolver'], traits: ['hop'], look: { hat: 'none', face: 'goggles', shirtStyle: 'jacket', vest: false }, opt: { bandolier: true, cargo: true }, hairs: ['mohawk', 'afro', 'long', 'bun'] },
 };
-const NOMINAL = { Walk_Loop: 1.45, Jog_Fwd_Loop: 3.5, Sprint_Loop: 5.6, Crouch_Fwd_Loop: 1.25 };
+const ARCH_IDS = Object.keys(ARCH);
+/* =====================================================================================
+   CUSTOM CHARACTERS  -  hand-built "puppet" rig (no GLB, no skinning).
+   Every character is ~12 merged vertex-coloured meshes on a joint hierarchy, animated by
+   a procedural pose blender: walk / jog / sprint / strafe / backpedal / crouch / prone crawl /
+   slide / jump / land / dolphin-dive / dodge-roll / climb / throw / reload / hit / 4 death types.
+   Convention: character faces -Z, right hand = +X, joint rotation.x > 0 swings limbs FORWARD.
+   ===================================================================================== */
+const SKINS = ['#f3d2b3', '#e5b48a', '#c98f66', '#a56b45', '#7b4a2d', '#4f2f1f', '#f7dccb', '#8fbf8a'];
+const HAIRS = ['#15110e', '#3a2416', '#6b4a2b', '#b8893c', '#d8d0c0', '#a8382a', '#2b5fa8', '#6a3ab0'];
+const SHIRTS = ['#3f6fb5', '#b8443a', '#5f7a3c', '#222831', '#d8d3c4', '#c98c2a', '#7a4cb0', '#2a8f87', '#d05a8a', '#8a8f96'];
+const PANTSC = ['#2b3038', '#4a4f3c', '#5b4a37', '#3a4a66', '#1c1c1f', '#6d6a60', '#7a2f2f'];
+const HAIR_STYLES = ['none', 'buzz', 'short', 'mohawk', 'afro', 'long', 'bun'];
+const HAT_STYLES = ['none', 'cap', 'beanie', 'helmet', 'bandana', 'headset', 'hood'];
+const FACE_GEAR = ['none', 'shades', 'goggles', 'mask', 'skull'];
+const SHIRT_STYLES = ['tee', 'hoodie', 'jacket'];
+const DEFAULT_LOOK = { skin: '#c98f66', hair: 'short', hairC: '#15110e', hat: 'none', hatC: '#2b3038', face: 'none', shirtStyle: 'tee', shirt: '#3f6fb5', pants: '#2b3038', vest: true, vestC: '#3a4048', gloves: '#1b1b1d', boots: '#1d1b19', pack: false };
+const GUN_AV = 0.7;           // held guns are drawn this much smaller on characters (they were far too big)
+const H0 = 0.98;              // hip joint height when standing
+const PI = Math.PI;
+const smoothE = (t) => t * t * (3 - 2 * t);
+const shade = (c, f) => { const k = new THREE.Color(c); k.multiplyScalar(f); return k; };
 
-class Rig {
-  constructor(gltf, { tint = 0x6b7a64, height = 1.78, rough = 0.75, metal = 0.0, emissive = 0x000000, emissiveI = 0, facing = 0, scaleXZ = 1, keepTex = false, tintMix = 0.42 } = {}) {
-    this.root = new THREE.Group(); this.facing = facing; this.cur = null; this.busy = false; this.timeScale = 1; this.fallback = !gltf;
-    this.actions = {}; this.clips = {}; this.clock = 0; this.shootUntil = 0; this.kind = 'ual'; this.alias = ALIAS.ual;
-    if (gltf) {
-      this.model = skClone(gltf.scene);
-      this.model.traverse((o) => {
-        if (o.isMesh || o.isSkinnedMesh) {
-          o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false;
-          const mats = Array.isArray(o.material) ? o.material : [o.material];
-          const nm = mats.map((m) => { const c = m.clone(); if (keepTex && c.color) c.color.lerp(new THREE.Color(tint), tintMix); else c.color = new THREE.Color(tint); if (!keepTex) { c.roughness = rough; c.metalness = metal; } if (emissiveI) { c.emissive = new THREE.Color(emissive); c.emissiveIntensity = emissiveI; } return c; });
-          o.material = Array.isArray(o.material) ? nm : nm[0];
-        }
-      });
-      this.model.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(this.model, true), sz = box.getSize(new THREE.Vector3());
-      const s = sz.y > 0.01 ? height / sz.y : 1;
-      this.model.scale.setScalar(s); this.model.scale.x *= scaleXZ; this.model.scale.z *= scaleXZ;
-      this.model.position.y = -box.min.y * s;
-      this.pivot = new THREE.Group(); this.pivot.add(this.model); this.pivot.rotation.y = facing; this.root.add(this.pivot);
-      this.mixer = new THREE.AnimationMixer(this.model);
-      gltf.animations.forEach((c) => { this.clips[c.name] = c; });
-      if (this.clips.Idle_Gun || this.clips.HitRecieve) { this.kind = 'soldier'; this.alias = ALIAS.soldier; } else if (this.clips['Pistol Aim']) { this.kind = 'cop'; this.alias = {}; } else if (this.clips['Fast Run']) { this.kind = 'hero'; this.alias = {}; }
-      this.bones = {}; this.model.traverse((o) => { if (o.isBone) this.bones[o.name] = o; });
-    } else {
-      this._buildFallback(tint, height);
+/* ---------- tiny merged-geometry builder with vertex colours ---------- */
+const _m4 = new THREE.Matrix4(), _qq = new THREE.Quaternion(), _ee = new THREE.Euler(), _ss = new THREE.Vector3(), _pp = new THREE.Vector3(), _n3 = new THREE.Matrix3(), _vv = new THREE.Vector3(), _cc = new THREE.Color();
+const GCACHE = {};
+function prim(kind, a = 0, b = 0, c = 0) {
+  const k = kind + '|' + a + '|' + b + '|' + c; if (GCACHE[k]) return GCACHE[k]; let g;
+  if (kind === 's') g = new THREE.SphereGeometry(1, 12, 9);
+  else if (kind === 'h') g = new THREE.SphereGeometry(1, 14, 8, 0, PI * 2, 0, a);       // cap, a = theta length
+  else if (kind === 'b') g = new THREE.BoxGeometry(1, 1, 1);
+  else if (kind === 'y') g = new THREE.CylinderGeometry(1, 1, 1, 14, 1);
+  else if (kind === 'k') g = new THREE.ConeGeometry(1, 1, 7, 1);
+  else if (kind === 't') g = new THREE.TorusGeometry(1, a || 0.12, 6, 18);
+  else g = new THREE.CapsuleGeometry(a, b, 3, 10);                                    // 'c'
+  return (GCACHE[k] = g);
+}
+class PB {
+  constructor() { this.p = []; this.n = []; this.c = []; this.i = []; this.v = 0; }
+  add(g, col, x, y, z, sx, sy, sz, rot) {
+    _ee.set(rot ? rot[0] : 0, rot ? rot[1] : 0, rot ? rot[2] : 0); _qq.setFromEuler(_ee); _pp.set(x, y, z); _ss.set(sx, sy, sz); _m4.compose(_pp, _qq, _ss); _n3.getNormalMatrix(_m4); _cc.set(col);
+    const pa = g.attributes.position, na = g.attributes.normal, n = pa.count;
+    for (let k = 0; k < n; k++) { _vv.fromBufferAttribute(pa, k).applyMatrix4(_m4); this.p.push(_vv.x, _vv.y, _vv.z); _vv.fromBufferAttribute(na, k).applyMatrix3(_n3).normalize(); this.n.push(_vv.x, _vv.y, _vv.z); this.c.push(_cc.r, _cc.g, _cc.b); }
+    const ix = g.index; if (ix) for (let k = 0; k < ix.count; k++) this.i.push(ix.getX(k) + this.v); else for (let k = 0; k < n; k++) this.i.push(k + this.v);
+    this.v += n; return this;
+  }
+  E(col, x, y, z, rx, ry, rz, rot) { return this.add(prim('s'), col, x, y, z, rx, ry, rz, rot); }
+  S(col, x, y, z, rx, ry, rz, th, rot) { return this.add(prim('h', th), col, x, y, z, rx, ry, rz, rot); }
+  B(col, x, y, z, sx, sy, sz, rot) { return this.add(prim('b'), col, x, y, z, sx, sy, sz, rot); }
+  Y(col, x, y, z, rx, h, rz, rot) { return this.add(prim('y'), col, x, y, z, rx, h, rz == null ? rx : rz, rot); }
+  K(col, x, y, z, r, h, rot) { return this.add(prim('k'), col, x, y, z, r, h, r, rot); }
+  T(col, x, y, z, rx, ry, rz, tube, rot) { return this.add(prim('t', tube), col, x, y, z, rx, ry, rz, rot); }
+  C(col, x, y, z, r, len, sx = 1, sz = 1, rot) { return this.add(prim('c', r, len), col, x, y, z, sx, 1, sz, rot); }
+  build() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.setIndex(this.v > 65535 ? new THREE.Uint32BufferAttribute(this.i, 1) : new THREE.Uint16BufferAttribute(this.i, 1)); g.computeBoundingSphere(); g.computeBoundingBox(); return g;
+  }
+}
+let PUP_MAT = null;
+const puppetMat = () => PUP_MAT || (PUP_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.74, metalness: 0.06 }));
+
+/* ---------- part builders (all in joint-local space) ---------- */
+function buildHead(L, O) {
+  const pb = new PB(), skin = L.skin, skinD = shade(skin, 0.86), hairC = L.hairC, mask = L.face === 'mask' || L.face === 'skull';
+  pb.E(skin, 0, 0, 0, 0.105, 0.125, 0.11); pb.E(skin, 0, -0.065, -0.012, 0.088, 0.072, 0.088);
+  for (const s of [-1, 1]) { pb.E(skinD, s * 0.106, 0, 0.0, 0.02, 0.035, 0.026); }
+  pb.E(skinD, 0, -0.018, -0.106, 0.017, 0.024, 0.02);
+  if (L.face !== 'shades' && L.face !== 'goggles' && L.face !== 'skull') for (const s of [-1, 1]) { pb.E('#f4f2ee', s * 0.04, 0.02, -0.097, 0.021, 0.014, 0.01); pb.E(O.eye || '#1a1410', s * 0.04, 0.02, -0.105, 0.009, 0.011, 0.006); pb.B(hairC, s * 0.04, 0.05, -0.1, 0.046, 0.009, 0.012, [0, 0, -s * 0.12]); }
+  if (!mask) pb.B('#7a3a30', 0, -0.064, -0.097, 0.042, 0.007, 0.008);
+  // hair
+  const hs = L.hair, hat = L.hat !== 'none';
+  if (hs === 'buzz' || hs === 'short' || hs === 'bun' || hs === 'long' || hs === 'mohawk') pb.S(hairC, 0, 0.012, 0.004, 0.112, 0.128, 0.117, hs === 'buzz' || hs === 'mohawk' ? 1.62 : 1.85, [-0.24, 0, 0]);
+  if (hs === 'short') pb.B(hairC, 0, 0.115, -0.07, 0.15, 0.04, 0.06, [0.25, 0, 0]);
+  if (hs === 'mohawk') for (let i = 0; i < 7; i++) pb.B(hairC, 0, 0.125 + (i === 0 || i === 6 ? -0.01 : 0.01), -0.09 + i * 0.03, 0.03, 0.06, 0.04);
+  if (hs === 'afro') pb.E(hairC, 0, 0.065, 0.03, 0.17, 0.165, 0.17);
+  if (hs === 'long') { pb.E(hairC, 0, -0.08, 0.098, 0.09, 0.18, 0.05); for (const s of [-1, 1]) pb.E(hairC, s * 0.096, -0.03, 0.03, 0.025, 0.11, 0.06); }
+  if (hs === 'bun') pb.E(hairC, 0, 0.14, 0.05, 0.05, 0.05, 0.05);
+  // headgear
+  const hc = L.hatC, hd = shade(hc, 0.7);
+  switch (L.hat) {
+    case 'cap': pb.S(hc, 0, 0.03, 0, 0.113, 0.113, 0.12, 1.65, [-0.12, 0, 0]); pb.E(hc, 0, 0.045, -0.13, 0.085, 0.011, 0.075, [0.1, 0, 0]); break;
+    case 'beanie': pb.S(hc, 0, 0.025, 0.002, 0.116, 0.13, 0.122, 1.95, [-0.15, 0, 0]); pb.Y(hd, 0, 0.05, 0.004, 0.117, 0.045, 0.122); pb.E(hd, 0, 0.135, 0.01, 0.025, 0.025, 0.025); break;
+    case 'helmet': pb.S(hc, 0, 0.03, 0.004, 0.128, 0.135, 0.132, 1.95, [-0.1, 0, 0]); pb.Y(hd, 0, 0.055, 0.004, 0.13, 0.03, 0.134); pb.B(hd, 0, 0.1, -0.13, 0.05, 0.04, 0.05); for (const s of [-1, 1]) pb.B('#1b1b1d', s * 0.085, -0.07, -0.02, 0.012, 0.1, 0.012); break;
+    case 'bandana': pb.Y(hc, 0, 0.07, 0.003, 0.111, 0.045, 0.118); pb.E(hc, 0, 0.07, 0.125, 0.035, 0.03, 0.02); pb.B(hc, 0.03, 0.03, 0.14, 0.035, 0.07, 0.01, [0, 0, 0.3]); break;
+    case 'headset': pb.B('#1b1b1d', 0, 0.128, 0, 0.215, 0.013, 0.02); for (const s of [-1, 1]) pb.E('#1b1b1d', s * 0.115, 0, 0, 0.028, 0.045, 0.045); pb.B('#1b1b1d', 0.09, -0.05, -0.07, 0.012, 0.012, 0.075); break;
+    case 'hood': pb.S(hc, 0, -0.005, 0.02, 0.138, 0.165, 0.14, 2.35, [-0.15, 0, 0]); pb.E(hd, 0, -0.07, 0.1, 0.1, 0.13, 0.05); break;
+    default: break;
+  }
+  // visor helmet (riot / commando / juggernaut)
+  if (O.visor) { pb.B(O.visor, 0, 0.012, -0.11, 0.205, 0.07, 0.022); pb.B('#101418', 0, 0.075, -0.115, 0.21, 0.018, 0.03); }
+  if (O.nvg) { pb.B('#222', 0, 0.105, -0.13, 0.09, 0.035, 0.04); for (const s of [-1, 1]) pb.Y('#0b0b0b', s * 0.025, 0.1, -0.155, 0.017, 0.04, 0.017, [PI / 2, 0, 0]); }
+  if (O.slit) { pb.B('#0c0c0c', 0, 0.02, -0.12, 0.17, 0.035, 0.03); pb.B('#ff3b2a', 0, 0.02, -0.136, 0.15, 0.01, 0.005); }
+  // face gear
+  switch (L.face) {
+    case 'shades': for (const s of [-1, 1]) pb.B('#0e0e10', s * 0.047, 0.022, -0.106, 0.07, 0.036, 0.014); pb.B('#0e0e10', 0, 0.026, -0.106, 0.03, 0.009, 0.012); break;
+    case 'goggles': pb.T('#222a30', 0, 0.02, 0, 0.115, 0.115, 0.12, 0.12, [PI / 2, 0, 0]); for (const s of [-1, 1]) pb.B(O.lens || '#ffb43a', s * 0.047, 0.02, -0.108, 0.075, 0.052, 0.016); break;
+    case 'mask': pb.E('#23272d', 0, -0.05, -0.012, 0.108, 0.085, 0.106); pb.E('#23272d', 0, 0.045, -0.002, 0.106, 0.04, 0.108); break;
+    case 'skull': pb.E('#ebe7da', 0, -0.055, -0.012, 0.1, 0.075, 0.098); for (const x of [-0.045, -0.015, 0.015, 0.045]) pb.B('#2a2a2a', x, -0.07, -0.108, 0.008, 0.035, 0.006); for (const s of [-1, 1]) pb.E('#111', s * 0.04, 0.02, -0.1, 0.027, 0.03, 0.012); break;
+    default: break;
+  }
+  if (O.glowEyes) for (const s of [-1, 1]) pb.B(O.glowEyes, s * 0.042, 0.02, -0.108, 0.04, 0.012, 0.012);
+  return pb.build();
+}
+function buildChest(L, O) {
+  const pb = new PB(), b = O.bulk, sh = O.shirt, st = L.shirtStyle, dk = shade(sh, 0.62);
+  pb.E(sh, 0, -0.05, 0, 0.165 * b, 0.17, 0.105 * b); pb.E(sh, 0, 0.2, -0.005, 0.205 * b, 0.245, 0.13 * b);
+  for (const s of [-1, 1]) pb.E(sh, s * 0.225 * b, 0.335, 0, 0.087 * b, 0.087, 0.087 * b);
+  pb.Y(L.skin, 0, 0.44, 0, 0.052, 0.1, 0.052);
+  if (st === 'hoodie') { pb.E(dk, 0, 0.4, 0.075, 0.115, 0.07, 0.07); pb.B(dk, 0, 0.0, -0.11 * b, 0.19 * b, 0.07, 0.04); }
+  if (st === 'jacket') { pb.B(dk, 0, 0.18, -0.133 * b, 0.022, 0.5, 0.008); pb.B(dk, 0, 0.42, 0, 0.17, 0.05, 0.12); }
+  if (st === 'tee') pb.E(L.skin, 0, 0.385, -0.06, 0.07, 0.04, 0.05);
+  if (L.vest) {
+    const vc = O.vestC || L.vestC, vd = shade(vc, 0.7);
+    pb.E(vc, 0, 0.205, -0.01, 0.222 * b, 0.255, 0.147 * b); pb.B(vd, 0, 0.25, -0.158 * b, 0.25 * b, 0.25, 0.05); pb.B(vd, 0, 0.25, 0.155 * b, 0.25 * b, 0.25, 0.05);
+    for (const s of [-1, 1]) { pb.B(vd, s * 0.085 * b, 0.02, -0.15 * b, 0.085, 0.11, 0.05); pb.B(vc, s * 0.13, 0.36, -0.01, 0.07, 0.03, 0.15); }
+    if (O.teamC) pb.B(O.teamC, 0, 0.33, -0.188 * b, 0.1, 0.03, 0.008);
+  }
+  if (L.pack) { pb.B(O.packC || '#3a3f30', 0, 0.19, 0.19 * b + 0.04, 0.27, 0.34, 0.13); pb.Y('#2a2e24', 0, 0.38, 0.23 * b + 0.04, 0.12, 0.26, 0.09, [0, 0, PI / 2]); }
+  if (O.cross) { pb.B('#f4f4f4', 0, 0.22, -0.172 * b, 0.12, 0.12, 0.01); pb.B('#d12a2a', 0, 0.22, -0.18 * b, 0.1, 0.03, 0.006); pb.B('#d12a2a', 0, 0.22, -0.18 * b, 0.03, 0.1, 0.006); pb.B('#f4f4f4', 0, 0.22, 0.2 * b, 0.12, 0.12, 0.01); }
+  if (O.bandolier) { pb.Y('#4a3a26', 0, 0.2, -0.16 * b, 0.025, 0.55, 0.03, [0, 0, 0.62]); for (let i = 0; i < 6; i++) pb.Y('#c9a24a', -0.12 + i * 0.045, 0.34 - i * 0.075, -0.19 * b, 0.014, 0.05, 0.014); }
+  if (O.plates) { pb.B(O.plates, 0, 0.25, -0.2 * b, 0.3 * b, 0.3, 0.06); pb.B(O.plates, 0, 0.0, -0.14 * b, 0.26 * b, 0.12, 0.05); for (const s of [-1, 1]) pb.E(O.plates, s * 0.265 * b, 0.36, 0, 0.12 * b, 0.1, 0.12 * b); }
+  if (O.ghillie) { const r = mulberry32(O.seed || 7); for (let i = 0; i < 34; i++) { const c = ['#4b5a2e', '#5f6b36', '#3b3a26', '#6b5a3a'][i % 4]; pb.B(c, rand0(r, -0.22, 0.22), rand0(r, -0.05, 0.45), rand0(r, -0.15, 0.2), 0.05, 0.1, 0.012, [rand0(r, -1, 1), rand0(r, -1, 1), rand0(r, -1, 1)]); } }
+  return pb.build();
+}
+const rand0 = (r, a, b) => a + r() * (b - a);
+function buildHips(L, O) {
+  const pb = new PB(), b = O.bulk, pc = O.pants;
+  pb.E(pc, 0, 0, 0, 0.185 * b, 0.12, 0.125 * b); pb.Y('#1c1c1f', 0, 0.075, 0, 0.19 * b, 0.055, 0.128 * b); pb.B('#cdb67a', 0, 0.075, -0.13 * b, 0.05, 0.045, 0.02);
+  for (const s of [-1, 1]) pb.B(shade(pc, 0.75), s * 0.195 * b, -0.04, -0.01, 0.045, 0.12, 0.1);
+  if (O.holster) pb.B('#222', 0.2 * b + 0.03, -0.1, 0.0, 0.05, 0.16, 0.08);
+  return pb.build();
+}
+function buildArm(L, O, side) {
+  const b = O.bulk, long = L.shirtStyle !== 'tee' || O.longSleeve, sh = O.shirt, skin = L.skin;
+  const ua = new PB(), fa = new PB(), hand = new PB();
+  if (long) ua.C(sh, 0, -0.15, 0, 0.054 * b, 0.19, 1, 1); else { ua.C(sh, 0, -0.085, 0, 0.056 * b, 0.07); ua.C(skin, 0, -0.215, 0, 0.044 * b, 0.12); }
+  ua.E(sh, 0, 0, 0, 0.082 * b, 0.082, 0.082 * b);
+  if (O.pad) ua.E(O.pad, 0, 0.012, 0, 0.115 * b, 0.075, 0.105 * b);
+  if (O.teamC) ua.Y(O.teamC, 0, -0.1, 0, 0.06 * b, 0.05, 0.06 * b);
+  fa.E(long ? sh : skin, 0, 0, 0, 0.047 * b, 0.047, 0.047 * b); fa.C(long ? sh : skin, 0, -0.14, 0, 0.042 * b, 0.19);
+  if (O.elbow) fa.E(O.elbow, 0, 0.0, -0.02, 0.055, 0.055, 0.05);
+  if (O.guard) fa.C(O.guard, 0, -0.16, 0, 0.056 * b, 0.13);
+  hand.E(L.gloves, 0, -0.045, -0.012, 0.042, 0.062, 0.04); hand.E(L.gloves, -0.03 * (side === 'r' ? -1 : 1) * -1, -0.035, -0.02, 0.016, 0.03, 0.02);
+  return [ua.build(), fa.build(), hand.build()];
+}
+function buildLeg(L, O) {
+  const b = O.bulk, pc = O.pants, th = new PB(), sh = new PB(), ft = new PB();
+  th.E(pc, 0, 0, 0, 0.092 * b, 0.092, 0.092 * b); th.C(pc, 0, -0.225, 0, 0.083 * b, 0.28); th.E(pc, 0, -0.44, 0, 0.07 * b, 0.07, 0.07 * b);
+  if (O.cargo) th.B(shade(pc, 0.8), 0.085 * b, -0.2, 0, 0.04, 0.13, 0.11);
+  sh.C(pc, 0, -0.17, 0, 0.066 * b, 0.22); sh.C(L.boots, 0, -0.34, 0, 0.07 * b, 0.12); if (O.kneepad) sh.E(O.kneepad, 0, 0.0, -0.065, 0.07, 0.075, 0.04);
+  ft.E(L.boots, 0, -0.045, -0.045, 0.062 * b, 0.05, 0.125); ft.B('#141414', 0, -0.088, -0.05, 0.11 * b, 0.022, 0.255);
+  return [th.build(), sh.build(), ft.build()];
+}
+
+/* ---------- the puppet ---------- */
+const _cw = V3(), _bq = new THREE.Quaternion(), _gq = new THREE.Quaternion(), _pitchQ = new THREE.Quaternion(), _off = V3(), _tg = V3(), _pl = V3();
+class Puppet {
+  constructor(look, opt = {}) {
+    const L = this.look = Object.assign({}, DEFAULT_LOOK, look || {}); const O = this.opt = Object.assign({ bulk: 1, scale: 1 }, opt);
+    O.shirt = O.shirt || L.shirt; O.pants = O.pants || L.pants;
+    this.sc = (O.height || 1.78) / 1.82 * O.scale; this.root = new THREE.Group(); this.pivot = new THREE.Group(); this.root.add(this.pivot); this.root.scale.setScalar(this.sc);
+    const j = this.j = {}, mk = (n, parent, x, y, z) => { const g = new THREE.Group(); g.position.set(x, y, z); g.isBone = true; parent.add(g); j[n] = g; return g; };
+    mk('hips', this.pivot, 0, H0, 0); mk('spine', j.hips, 0, 0.06, 0); mk('chest', j.spine, 0, 0.1, 0); mk('neck', j.chest, 0, 0.44, 0); mk('head', j.neck, 0, 0.14, 0);
+    mk('uaL', j.chest, -0.235 * O.bulk, 0.335, 0); mk('uaR', j.chest, 0.235 * O.bulk, 0.335, 0); mk('faL', j.uaL, 0, -0.3, 0); mk('faR', j.uaR, 0, -0.3, 0); mk('hL', j.faL, 0, -0.28, 0); mk('hR', j.faR, 0, -0.28, 0);
+    mk('thL', j.hips, -0.1, -0.02, 0); mk('thR', j.hips, 0.1, -0.02, 0); mk('shL', j.thL, 0, -0.46, 0); mk('shR', j.thR, 0, -0.46, 0); mk('ftL', j.shL, 0, -0.44, 0); mk('ftR', j.shR, 0, -0.44, 0);
+    const mat = puppetMat(); this.parts = {};
+    const add = (n, geo) => { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.castShadow = true; m.receiveShadow = false; j[n].add(m); this.parts[n] = m; return m; };
+    add('hips', buildHips(L, O)); add('chest', buildChest(L, O)); add('head', buildHead(L, O));
+    const aR = buildArm(L, O, 'r'), aL = buildArm(L, O, 'l'); add('uaR', aR[0]); add('faR', aR[1]); add('hR', aR[2]); add('uaL', aL[0]); add('faL', aL[1]); add('hL', aL[2]);
+    const lg = buildLeg(L, O); add('thR', lg[0]); add('shR', lg[1]); add('ftR', lg[2]); add('thL', lg[0]); add('shL', lg[1]); add('ftL', lg[2]);
+    if (O.shield) this.buildShield(O.shield);
+    this.S = { sp: 0, fw: 0, rt: 0, cr: 0, pr: 0, sl: 0, air: 0, vy: 0, spr: 0, ads: 0, turn: 0, clm: 0, fire: 0, hit: 0, land: 0, hitDir: 1, rel: 0, pitch: 0 };
+    this.inp = { sp: 0, fw: 0, rt: 0, crouch: false, prone: false, slide: false, air: false, vy: 0, sprint: false, ads: 0, turn: 0, climb: false, pitch: 0, armed: true, aim: 0 };
+    this.ph = Math.random() * 6; this.t = Math.random() * 10; this.act = null; this.dead = false; this.rollQ = new THREE.Quaternion(); this.cur = null; this.fpMode = false; this.ikOff = false; this.rel = 0;
+    this.update(0.001);
+  }
+  buildShield(col) {
+    const pb = new PB(); pb.B(col, 0, 0.0, 0, 0.56, 0.92, 0.045); pb.B('#8fb8d8', 0, 0.2, -0.026, 0.4, 0.22, 0.012); pb.B(shade(col, 0.6), 0, -0.1, -0.03, 0.5, 0.05, 0.02); pb.B(shade(col, 0.6), 0, 0.0, 0.03, 0.05, 0.6, 0.03);
+    const m = new THREE.Mesh(pb.build(), puppetMat()); m.frustumCulled = false; m.castShadow = true; m.position.set(-0.28, 0.02, -0.3); m.rotation.y = 0.18; this.j.chest.add(m); this.parts.shield = m;
+  }
+  handBone(side = 'r') { return side === 'r' ? this.j.hR : this.j.hL; }
+  headBone() { return this.j.head; }
+  setVisible(v) { this.root.visible = v; }
+  /* first-person: only the arms are drawn */
+  setFP(on) { this.fpMode = on; const hide = ['hips', 'chest', 'head', 'thL', 'thR', 'shL', 'shR', 'ftL', 'ftR', 'shield']; for (const n of hide) if (this.parts[n]) this.parts[n].visible = !on; }
+  /* ---- event hooks ---- */
+  fire() { this.S.fire = 1; }
+  hit(dir = 1) { this.S.hit = 1; this.S.hitDir = dir; }
+  land(k = 1) { this.S.land = Math.max(this.S.land, clamp(k, 0, 1)); }
+  reset() { this.act = null; this.dead = false; this.pivot.rotation.set(0, 0, 0); this.pivot.position.set(0, 0, 0); this.root.visible = true; this.rollQ.identity(); const S = this.S; S.hit = S.fire = S.land = S.cr = S.pr = S.sl = S.air = 0; this.ikOff = false; }
+  doAct(name, dur, o = {}) { this.act = Object.assign({ name, t: 0, dur }, o); }
+  die(variant = 0) { this.dead = true; this.act = { name: 'death', t: 0, dur: 0.95, v: variant, side: Math.random() < 0.5 ? -1 : 1 }; }
+  play(name, o) { if (name === 'Death') this.die(o && o.variant != null ? o.variant : (Math.random() * 4) | 0); }
+  once() { return Promise.resolve(); } cancelOnce() {} _dropLayers() {} dispose() {}
+  /* ---- the pose blender ---- */
+  update(dt) {
+    if (!(dt > 0)) return; dt = Math.min(dt, 0.05); const S = this.S, I = this.inp, j = this.j, t = (this.t += dt);
+    const sm = (k, v, r) => { S[k] += (v - S[k]) * (1 - Math.exp(-r * dt)); };
+    sm('sp', I.sp, 12); sm('fw', I.fw, 10); sm('rt', I.rt, 10); sm('cr', I.crouch ? 1 : 0, 12); sm('pr', I.prone ? 1 : 0, 8); sm('sl', I.slide ? 1 : 0, 18); sm('air', I.air ? 1 : 0, 15); sm('vy', clamp(I.vy / 7, -1, 1), 10);
+    sm('spr', I.sprint ? 1 : 0, 9); sm('ads', I.ads, 12); sm('turn', clamp(I.turn, -1, 1), 8); sm('clm', I.climb ? 1 : 0, 12); sm('pitch', I.pitch, 14);
+    S.fire = Math.max(0, S.fire - dt * 9); S.hit = Math.max(0, S.hit - dt * 5); S.land = Math.max(0, S.land - dt * 4.5);
+    const { cr, pr, sl, air, spr, ads, clm } = S, ground = 1 - air, rise = Math.max(0, S.vy), fall = Math.max(0, -S.vy);
+    const A = Math.pow(clamp(S.sp / 6.6, 0, 1.05), 0.8) * (1 - 0.5 * cr) * ground * (1 - pr * 0.75) * (1 - sl) * (1 - clm);
+    this.ph += dt * (S.sp > 0.25 ? Math.min(3.6, 0.5 + 0.34 * S.sp) : 0) * PI * 2; const ph = this.ph;
+    const fwk = S.sp > 0.3 ? clamp(S.fw / Math.max(S.sp, 1), -1, 1) : 1, rtk = S.sp > 0.3 ? clamp(S.rt / Math.max(S.sp, 1), -1, 1) : 0;
+    const crawl = clamp(S.sp / 2, 0, 1) * pr;
+    // hips / spine
+    const hipTwist = A * 0.15 * Math.sin(ph) * fwk;
+    let hy = H0 - 0.02 - 0.33 * cr - 0.38 * sl - 0.22 * S.land - 0.1 * clm - A * 0.045 * (0.5 + 0.5 * Math.cos(2 * ph)) - 0.03 * spr;
+    j.hips.position.y = hy; j.hips.rotation.set(0.0, hipTwist - 0.1 * crawl * Math.sin(ph), A * 0.05 * Math.sin(ph) + 0.015 * Math.sin(t * 0.6) * (1 - A) + 0.05 * rtk * A);
+    j.spine.rotation.set(-(0.04 + 0.27 * spr + 0.08 * A + 0.15 * cr + 0.12 * sl + 0.3 * S.land + 0.45 * clm) + 0.35 * S.hit + 0.05 * S.fire + 0.18 * pr, -hipTwist * 0.9 + 0.15 * ads, 0.0);
+    j.chest.rotation.set(0.012 * Math.sin(t * 1.8) + 0.12 * pr + 0.5 * S.hit * 0.3, -hipTwist * 0.4 + 0.22 * ads + 0.1 * I.aim, 0.2 * S.hit * S.hitDir + 0.04 * Math.sin(t * 0.7) * (1 - A));
+    const look = 0.12 * Math.sin(t * 0.43) * (1 - ads) * (1 - A) * (1 - I.aim);
+    j.neck.rotation.set(-j.spine.rotation.x * 0.45 + 0.55 * pr + 0.12 * spr, -j.chest.rotation.y * 0.5 + look, -j.chest.rotation.z * 0.5);
+    j.head.rotation.set(clamp(S.pitch, -0.9, 0.9) * 0.55 + 0.45 * pr - 0.05 * spr + 0.3 * S.hit, -j.neck.rotation.y * 0.3, 0);
+    // legs
+    for (let s = 0; s < 2; s++) {
+      const R = s === 1, phs = ph + (R ? PI : 0), sg = R ? 1 : -1;
+      let th = A * 0.85 * Math.sin(phs) * fwk, sh = -(0.08 + A * 1.25 * Math.max(0, Math.cos(phs - 0.45))) * (1 - pr);
+      th += cr * 1.15; sh -= cr * 1.7;
+      th += sl * (R ? 1.35 : 0.7); sh -= sl * (R ? 0.1 : 1.9);
+      th += air * ((R ? 0.25 : 0.85) * (0.55 + 0.6 * rise) + 0.3 * fall * (R ? 1 : 0.4)); sh -= air * ((R ? 0.4 : 1.0) * (0.8 + 0.5 * rise) - 0.3 * fall);
+      th += 0.7 * S.land; sh -= 1.1 * S.land;
+      th += clm * (R ? 0.2 : 1.5); sh -= clm * (R ? 0.2 : 1.6);
+      th += crawl * 0.32 * Math.sin(phs); sh -= crawl * (0.3 + 0.35 * Math.max(0, Math.sin(phs + 1)));
+      let rz = sg * (0.04 + 0.1 * air * (0.5 + fall)) + A * 0.4 * (0.5 + 0.5 * Math.sin(phs)) * rtk + sg * 0.1 * pr + sg * 0.14 * sl * (R ? 0 : 1);
+      const tj = R ? j.thR : j.thL, sj = R ? j.shR : j.shL, fj = R ? j.ftR : j.ftL;
+      tj.rotation.set(th, 0, rz); sj.rotation.set(sh, 0, 0); fj.rotation.set(-(th + sh) * 0.85 + 0.25 * pr + 0.15 * A * Math.sin(phs + 1.2), 0, 0);
+    }
+    // arms (base pose; IK overrides them when a gun is held)
+    for (let s = 0; s < 2; s++) {
+      const R = s === 1, phs = ph + (R ? 0 : PI), sg = R ? 1 : -1, uj = R ? j.uaR : j.uaL, fj = R ? j.faR : j.faL;
+      const sw = A * 0.75 * Math.sin(phs) * fwk;
+      uj.rotation.set(sw + 0.3 * air * (fall - rise) + 2.7 * clm + 0.2 * S.land, 0, sg * (0.1 + 0.7 * air + 0.3 * sl + 0.4 * pr)); fj.rotation.set(0.3 + A * 0.6 + 0.5 * air + 0.2 * clm, 0, 0);
+    }
+    // pivot (whole-body rotation)
+    const pv = this.pivot; let prx = -1.5 * pr + 0.75 * sl, pz = 0.15 * sl, py = 0.17 * pr - 0.07 * sl, pzz = 0.1 * cr * 0 + 0.07 * cr; pv.rotation.set(prx, 0, pz + 0.05 * S.turn * A - 0.03 * rtk * A); pv.position.set(0, py, pzz);
+    this.rollQ.identity();
+    if (this.act) this.applyAct(dt);
+    if (this.parts.shield) this.parts.shield.visible = !this.fpMode && !this.dead;
+  }
+  applyAct(dt) {
+    const a = this.act, j = this.j, pv = this.pivot; a.t += dt; const n = clamp(a.t / a.dur, 0, 1), e = smoothE(n);
+    if (a.name === 'roll') {
+      const tuck = Math.sin(clamp(n * 1.15, 0, 1) * PI) ** 0.6, side = a.side || 0, ang = e * PI * 2 * (a.sgn || 1);
+      if (side) pv.rotation.set(0, 0, ang * -side); else pv.rotation.set(-ang * (a.back ? -1 : 1), 0, 0);
+      pv.position.y = 0.5 * tuck; j.hips.position.y = H0 - 0.5 * tuck;
+      for (const R of [0, 1]) { (R ? j.thR : j.thL).rotation.set(1.9 * tuck, 0, 0); (R ? j.shR : j.shL).rotation.set(-2.3 * tuck, 0, 0); (R ? j.uaR : j.uaL).rotation.set(1.3 * tuck, 0, (R ? 1 : -1) * 0.3); (R ? j.faR : j.faL).rotation.set(1.6 * tuck, 0, 0); }
+      j.spine.rotation.x = -0.9 * tuck; j.head.rotation.x = 0.4 * tuck; this.rollQ.setFromEuler(pv.rotation); this.ikOff = tuck > 0.55;
+      if (n >= 1) { this.act = null; pv.rotation.set(0, 0, 0); this.ikOff = false; }
+    } else if (a.name === 'dive') {
+      const k = Math.min(1, n * 2.5);
+      pv.rotation.x = -1.25 * k; pv.position.y = 0.35 * k * (1 - n * 0.6); j.hips.position.y = H0; for (const R of [0, 1]) { (R ? j.thR : j.thL).rotation.set(-0.25 * k, 0, (R ? 1 : -1) * 0.08); (R ? j.shR : j.shL).rotation.set(-0.15 * k, 0, 0); }
+      j.neck.rotation.x += 0.6 * k; j.head.rotation.x += 0.5 * k; if (n >= 1) this.act = null;
+    } else if (a.name === 'throw') {
+      const U = j.uaR, F = j.faR; this.ikOff = false; const wind = clamp(n / 0.38, 0, 1), swing = clamp((n - 0.38) / 0.2, 0, 1);
+      U.rotation.set(lerp(0, -1.1, smoothE(wind)) + swing * 3.6, 0, 0.3); F.rotation.set(lerp(0.5, 1.9, smoothE(wind)) - swing * 1.5, 0, 0); j.chest.rotation.y -= 0.5 * wind - 0.9 * swing * 0.5; j.spine.rotation.x -= 0.15 * swing;
+      a.noIKR = true; if (n >= 1) this.act = null;
+    } else if (a.name === 'death') this.deathPose(a, n, e);
+  }
+  deathPose(a, n, e) {
+    const j = this.j, pv = this.pivot, sd = a.side, v = a.v; this.ikOff = true; const hop = Math.sin(clamp(n * 1.6, 0, 1) * PI) * 0.12;
+    const lim = (R, th, sh, rz) => { (R ? j.thR : j.thL).rotation.set(th, 0, rz * (R ? 1 : -1)); (R ? j.shR : j.shL).rotation.set(sh, 0, 0); (R ? j.ftR : j.ftL).rotation.set(0.4, 0, 0); };
+    const arm = (R, rx, rz) => { (R ? j.uaR : j.uaL).rotation.set(rx, 0, rz * (R ? 1 : -1)); (R ? j.faR : j.faL).rotation.set(0.3, 0, 0); };
+    if (v === 0) { pv.rotation.set(1.5 * e, 0, 0.15 * sd * e); pv.position.y = 0.17 * e + hop; j.hips.position.y = H0 - 0.05 * e; lim(true, 0.3 * e, -0.3 * e, 0.25 * e); lim(false, 0.1 * e, -0.5 * e, 0.3 * e); arm(true, 0.2, 1.4 * e); arm(false, -0.2, 1.1 * e); j.head.rotation.x = -0.35 * e; }
+    else if (v === 1) { pv.rotation.set(-1.5 * e, 0, 0.1 * sd * e); pv.position.y = 0.17 * e + hop; j.hips.position.y = H0; lim(true, -0.1 * e, -0.6 * e, 0.2 * e); lim(false, -0.2 * e, -0.2 * e, 0.3 * e); arm(true, 0.5, 1.2 * e); arm(false, 1.5, 0.8 * e); j.head.rotation.x = 0.5 * e; j.neck.rotation.z = 0.3 * sd * e; }
+    else if (v === 2) { pv.rotation.set(0, 0, 1.5 * sd * e); pv.position.y = 0.17 * e + hop; j.hips.position.y = H0 - 0.1 * e; lim(true, 1.0 * e, -1.4 * e, 0.1); lim(false, 0.6 * e, -1.0 * e, 0.1); arm(true, 0.4 * e, 0.6); arm(false, 1.0 * e, 0.4); j.head.rotation.z = 0.2 * sd * e; }
+    else { const k1 = clamp(n / 0.45, 0, 1), k2 = clamp((n - 0.4) / 0.6, 0, 1), e2 = smoothE(k2); j.hips.position.y = H0 - 0.33 * smoothE(k1); lim(true, 1.15 * smoothE(k1), -1.7 * smoothE(k1), 0); lim(false, 1.15 * smoothE(k1), -1.7 * smoothE(k1), 0); pv.rotation.set(-1.5 * e2, 0, 0); pv.position.y = 0.17 * e2 + 0.07 * smoothE(k1) * (1 - e2); arm(true, 0.6 * e2 + 0.2, 0.9 * e2); arm(false, 0.6 * e2 + 0.2, 0.9 * e2); j.spine.rotation.x = -0.35 * smoothE(k1); j.head.rotation.x = 0.4 * e2; }
+  }
+  /* ---- held gun + two-hand IK ---- */
+  gunPose(gun, yaw, pitch, len, ikW = 1) {
+    const S = this.S, j = this.j, sc = this.sc; gun.scale.setScalar(GUN_AV * sc / (gun.userData.baseScale || 1));
+    this.root.updateMatrixWorld(true); j.chest.getWorldPosition(_cw);
+    const sy = Math.sin(yaw), cy = Math.cos(yaw), spr = S.spr * (1 - S.ads), ads = S.ads, pr = S.pr, rel = this.rel, rk = rel > 0 ? Math.sin(rel * PI) : 0;
+    const R = lerp(0.17, 0.05, ads) + 0.04 * spr, U = lerp(-0.15, 0.13, ads) - 0.19 * spr + 0.2 * pr * (1 - ads) - 0.05 * S.land, F = lerp(0.3, 0.43, ads) - 0.1 * spr - 0.07 * S.fire + 0.04 * S.sl;
+    // body-frame right = (cy,0,-sy); forward = (-sy,0,-cy)
+    _off.set(cy * R - sy * F, U, -sy * R - cy * F).multiplyScalar(sc);
+    if (this.rollQ && this.act && this.act.name === 'roll') _off.applyQuaternion(this.rollQ);
+    gun.position.copy(_cw).add(_off);
+    _pitchQ.setFromEuler(new THREE.Euler(pitch - 0.5 * spr + 0.12 * S.fire + 0.3 * rk, yaw + 0.38 * spr, 0.1 * spr + 0.25 * rk, 'YXZ'));
+    gun.quaternion.copy(_pitchQ); if (this.act && this.act.name === 'roll') gun.quaternion.premultiply(this.rollQ);
+    gun.updateMatrixWorld(true);
+    if (this.ikOff || this.dead || ikW <= 0) return;
+    const aR = this._aR || (this._aR = { u: j.uaR, l: j.faR, w: j.hR }), aL = this._aL || (this._aL = { u: j.uaL, l: j.faL, w: j.hL });
+    _pl.set(cy * 0.55 + sy * 0.25, -1, -sy * 0.55 + cy * 0.25); if (!(this.act && this.act.noIKR)) { _tg.set(0, -0.012, 0.075); gun.localToWorld(_tg); solveArm(aR, _tg, _pl, ikW); }
+    if (len > 0.3) {
+      if (rel > 0) { // reload: left hand goes to the mag pouch, then back to the magwell, then foregrip
+        const k = rel; let tx, ty, tz; const grip = V3(0, -0.035, -len * 0.32), pouch = V3(-0.12, -0.34, -0.1), well = V3(0, -0.12, -len * 0.05);
+        let from, to, f; if (k < 0.3) { from = grip; to = pouch; f = smoothE(k / 0.3); } else if (k < 0.55) { from = pouch; to = pouch; f = 0; } else if (k < 0.8) { from = pouch; to = well; f = smoothE((k - 0.55) / 0.25); } else { from = well; to = grip; f = smoothE((k - 0.8) / 0.2); }
+        _tg.copy(from).lerp(to, f); if (k >= 0.3 && k < 0.55) { _tg.copy(pouch); gun.localToWorld(_tg); _tg.copy(_cw).add(V3(-0.1 * cy, -0.38, 0.1 * sy).multiplyScalar(sc)); } else gun.localToWorld(_tg);
+      } else { _tg.set(0, -0.035, -len * 0.32); gun.localToWorld(_tg); }
+      _pl.set(-cy * 0.55 + sy * 0.25, -1, sy * 0.55 + cy * 0.25); solveArm(aL, _tg, _pl, ikW);
     }
   }
-
-  _buildFallback(tint, h) {
-    const m = new THREE.MeshStandardMaterial({ color: tint, roughness: 0.8 }), g = new THREE.Group();
-    const add = (geo, x, y, z) => { const mesh = new THREE.Mesh(geo, m); mesh.position.set(x, y, z); mesh.castShadow = true; g.add(mesh); return mesh; };
-    add(new THREE.BoxGeometry(0.45, 0.62, 0.24), 0, h * 0.62, 0); add(new THREE.SphereGeometry(0.12, 12, 10), 0, h * 0.9, 0);
-    this.legL = add(new THREE.BoxGeometry(0.16, 0.8, 0.16), -0.12, 0.4, 0); this.legR = add(new THREE.BoxGeometry(0.16, 0.8, 0.16), 0.12, 0.4, 0);
-    add(new THREE.BoxGeometry(0.12, 0.6, 0.12), -0.3, h * 0.62, 0); add(new THREE.BoxGeometry(0.12, 0.6, 0.12), 0.3, h * 0.62, 0);
-    this.pivot = g; this.root.add(g); this.bones = {}; this._t = 0;
-  }
-
-  res(n) { if (this.clips[n]) return n; const a = this.alias[n]; return a && this.clips[a] ? a : null; }
-  has(n) { return !!this.res(n); }
-  _act(name) {
-    if (this.actions[name]) return this.actions[name];
-    const clip = this.clips[name]; if (!clip) return null;
-    const a = this.mixer.clipAction(clip); this.actions[name] = a; return a;
-  }
-  play(name, { fade = 0.22, timeScale = 1, loop = true } = {}) {
-    if (this.fallback) { this.cur = name; this.timeScale = timeScale; return; }
-    name = this.res(name); if (!name) return; this._dropLayers(fade);
-    const a = this._act(name); if (!a) return;
-    if (this.cur === name && this.actions[name]?.isRunning()) { a.timeScale = timeScale; return; }
-    a.reset(); a.enabled = true; a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity); a.clampWhenFinished = !loop; a.timeScale = timeScale; a.setEffectiveWeight(1);
-    const prev = this.cur && this.actions[this.cur];
-    if (prev && prev !== a) { a.crossFadeFrom(prev, fade, false); } else a.fadeIn(fade);
-    a.play(); this.cur = name;
-  }
-  // one-shot clip, returns a promise that resolves when it ends. hold keeps last pose.
-  once(name, { fade = 0.12, timeScale = 1, hold = false, cut = 0 } = {}) {
-    return new Promise((res) => {
-      const real = this.res(name);
-      if (this.fallback || !real) { this.busy = true; setTimeout(() => { this.busy = false; res(); }, 450); return; }
-      this.busy = true; this.play(real, { fade, timeScale, loop: false });
-      const a = this.actions[real], dur = a.getClip().duration / Math.abs(timeScale), done = () => { this.busy = false; res(); };
-      clearTimeout(this._onceT); this._onceT = setTimeout(done, Math.max(100, (dur - cut) * 1000));
-      void hold;
-    });
-  }
-  cancelOnce() { clearTimeout(this._onceT); this.busy = false; }
-  // choose locomotion clip from planar speed
-  locomote(speed, { crouch = false, torch = false, sprint = false } = {}) {
-    if (this.busy) return;
-    let name, ts = 1;
-    if (crouch) { name = speed > 0.15 ? 'Crouch_Fwd_Loop' : 'Crouch_Idle_Loop'; if (speed > 0.15) ts = clamp(speed / NOMINAL.Crouch_Fwd_Loop, 0.6, 1.4); }
-    else if (speed < 0.15) name = torch && this.has('Idle_Torch_Loop') ? 'Idle_Torch_Loop' : 'Idle_Loop';
-    else if (speed < 2.7) { name = 'Walk_Loop'; ts = clamp(speed / NOMINAL.Walk_Loop, 0.6, 1.5); }
-    else if (speed < 4.8 && !sprint) { name = 'Jog_Fwd_Loop'; ts = clamp(speed / NOMINAL.Jog_Fwd_Loop, 0.7, 1.4); }
-    else { name = 'Sprint_Loop'; ts = clamp(speed / NOMINAL.Sprint_Loop, 0.7, 1.3); }
-    this.play(name, { fade: 0.24, timeScale: ts });
-  }
-
-  _dropLayers(fade = 0.15) { if (this.lay) { this.lay.U && this.lay.U.fadeOut(fade); this.lay.L && this.lay.L.fadeOut(fade); this.lay = null; } }
-  _isUpper(bone) {
-    if (this.kind === 'cop' || this.kind === 'hero') return /(Spine|Neck|Head|Shoulder|Arm|ForeArm|Hand)/i.test(bone) && !/UpLeg|Leg$|^Leg/i.test(bone.replace(/^mixamorig:/, ''));
-    return /^(spine_0\d|neck_01|Head|clavicle_[lr]|upperarm_[lr]|lowerarm_[lr]|hand_[lr]|(thumb|index|middle|ring|pinky)_)/i.test(bone);
-  }
-  _sub(name, upper) {
-    const key = name + (upper ? '#U' : '#L'); this._subs = this._subs || {}; if (this._subs[key]) return this._subs[key];
-    const clip = this.clips[this.res(name) || name]; if (!clip) return null;
-    const tr = clip.tracks.filter((t) => { const dot = t.name.lastIndexOf('.'), bone = t.name.slice(0, dot), prop = t.name.slice(dot + 1); const up = this._isUpper(bone) || (/^pelvis$|Hips/i.test(bone.replace(/^mixamorig:/, '')) && prop === 'quaternion'); return up === upper; });
-    const c = new THREE.AnimationClip(key, clip.duration, tr.map((t) => t.clone())); return (this._subs[key] = this.mixer.clipAction(c));
-  }
-  /* upper body plays `upper`, legs play `lower` (pelvis tilt comes from the upper clip so the torso stays upright) */
-  layered(upper, lower, ts = 1, fade = 0.15) {
-    if (this.fallback || !this.mixer) return; const key = upper + '|' + lower;
-    if (this.lay && this.lay.key === key) { this.lay.L.timeScale = ts; return; }
-    const U = this._sub(upper, true), L = this._sub(lower, false); if (!U || !L) { this.play(lower, { timeScale: ts }); return; }
-    if (this.cur && this.actions[this.cur]) this.actions[this.cur].fadeOut(fade); this.cur = null;
-    if (this.lay) { if (this.lay.U !== U) this.lay.U.fadeOut(fade); if (this.lay.L !== L) this.lay.L.fadeOut(fade); }
-    for (const a of [U, L]) { a.reset(); a.setLoop(THREE.LoopRepeat, Infinity); a.clampWhenFinished = false; a.setEffectiveWeight(1); a.fadeIn(fade); a.play(); }
-    L.timeScale = ts; this.lay = { key, U, L };
-  }
-  handBone(side = 'r') { const re = side === 'r' ? /(^hand_r$|RightHand_?\d*$|wrist_r)/i : /(^hand_l$|LeftHand_?\d*$|wrist_l)/i; let f = null; this.model && this.model.traverse((o) => { if (!f && o.isBone && re.test(o.name)) f = o; }); return f; }
-  headBone() { let f = null; this.model && this.model.traverse((o) => { if (!f && o.isBone && /^(head|mixamorig:Head_\d+)$/i.test(o.name)) f = o; }); return f; }
-  fire() { this.shootUntil = this.clock + 0.16; }
-  // soldier-style locomotion with strafing: fwd/rgt are the movement components relative to the body facing
-  locomoteDir(speed, { fwd = 1, rgt = 0, crouch = false, sprint = false, armed = true, aim = false } = {}) {
-    if (this.busy) return;
-    if (this.kind !== 'soldier') { this.locomote(speed, { crouch, torch: armed, sprint }); return; }
-    const shooting = this.clock < this.shootUntil; let name, ts = 1;
-    if (speed > 0.3) {
-      if (shooting) name = 'Run_Shoot';
-      else if (Math.abs(rgt) > Math.abs(fwd) * 1.15) name = rgt > 0 ? 'Run_Right' : 'Run_Left';
-      else if (fwd < -0.1) name = 'Run_Back';
-      else name = speed < 2.7 || crouch ? 'Walk' : 'Run';
-      ts = clamp(speed / (name === 'Walk' ? 1.7 : 4.2), 0.55, 1.7);
-    } else if (shooting) name = aim ? 'Gun_Shoot' : 'Idle_Gun_Shoot';
-    else name = armed ? (aim ? 'Idle_Gun_Pointing' : 'Idle_Gun') : 'Idle';
-    this.play(name, { fade: 0.14, timeScale: ts });
-  }
-  update(dt) {
-    this.clock += dt;
-    if (this.mixer) this.mixer.update(dt);
-    else if (this.fallback && this.legL) { this._t += dt * 8 * (this.timeScale || 1); const sw = Math.sin(this._t) * (this.cur && /Walk|Jog|Sprint|Crouch_Fwd/.test(this.cur) ? 0.5 : 0); this.legL.rotation.x = sw; this.legR.rotation.x = -sw; }
-  }
-  // Attach something to a bone, but positioned/oriented from an offset in model space (robust to unknown bone axes)
-  attach(boneName, obj, offset = new THREE.Vector3()) {
-    const b = this.bones[boneName]; if (!b) { this.pivot.add(obj); obj.position.copy(offset); return; }
-    this.root.updateMatrixWorld(true);
-    const wp = this.root.localToWorld(offset.clone()); b.worldToLocal(wp); obj.position.copy(wp);
-    const qb = new THREE.Quaternion(), qm = new THREE.Quaternion(); b.getWorldQuaternion(qb); this.root.getWorldQuaternion(qm);
-    obj.quaternion.copy(qb.invert().multiply(qm)); b.add(obj);
-  }
-  setVisible(v) { this.root.visible = v; }
-  dispose() { this.mixer?.stopAllAction(); }
 }
+/* build a Puppet for any combatant (player / bot / lobby) */
+function lookOf(p) { return Object.assign({}, DEFAULT_LOOK, p || {}); }
 /* ============================ ASSET LOADING =============================== */
 function loadGLB(url) { return new Promise((res) => { try { new GLTFLoader().load(url, (g) => res(g), undefined, () => res(null)); } catch { res(null); } }); }
 async function loadAssets(onProg) {
   const gunIds = [...new Set(Object.values(WEAPONS).map((w) => w.glb))];
-  let done = 0, total = 1 + 1 + gunIds.length + 5; const tick = () => { done++; onProg && onProg(done / total); };
+  let done = 0, total = gunIds.length + 5; const tick = () => { done++; onProg && onProg(done / total); };
   const jobs = [];
-  jobs.push(loadGLB(CFG.MANNEQUIN).then((g) => { G.assets.mannequin = g; tick(); }));
-  jobs.push((async () => { for (const u of CFG.SOLDIER) { const g = await loadGLB(u); if (g) { G.assets.soldier = g; break; } } tick(); })());
   gunIds.forEach((id) => jobs.push(loadGLB(CFG.GUN_DIR + id + '.glb').then((g) => { if (g) G.assets.guns[id] = g; tick(); })));
   jobs.push(loadGLB('./assets/car.glb').then((g) => { if (g) G.assets.car = g; }));
   for (let i = 1; i <= 5; i++) jobs.push(loadGLB(CFG.SHIP_DIR + 'ship' + i + '.glb').then((g) => { if (g) G.assets.ships[i] = g; tick(); }));
@@ -1083,11 +1248,11 @@ class Snd {
   update() { if (this.hum && G.state) this.hum.gain.value = G.state === 'play' ? 0.012 : 0.02; }
 }
 /* ================================ PLAYER ================================== */
-const IN = { view: false, mx: 0, mz: 0, dx: 0, dy: 0, fire: false, ads: false, sprint: false, jump: false, crouch: false, reload: false, swap: false, frag: false, tac: false, pause: false, stickMag: 0 };
+const IN = { view: false, mx: 0, mz: 0, dx: 0, dy: 0, fire: false, ads: false, sprint: false, jump: false, crouch: false, prone: false, dodge: false, reload: false, swap: false, frag: false, tac: false, pause: false, stickMag: 0 };
 const _fwd = V3(), _right = V3();
 class Player {
   constructor() {
-    this.pos = V3(0, 0, 0); this.vx = 0; this.vz = 0; this.vy = 0; this.yaw = 0; this.pitch = 0; this.recoil = 0; this.recoilYaw = 0; this.onGround = true; this.crouchK = 0; this.slideT = 0; this.sprinting = false; this.ads = 0;
+    this.pos = V3(0, 0, 0); this.vx = 0; this.vz = 0; this.vy = 0; this.yaw = 0; this.pitch = 0; this.recoil = 0; this.recoilYaw = 0; this.onGround = true; this.crouchK = 0; this.proneK = 0; this.prone = false; this.dodgeCd = 0; this.dodgeT = 0; this.slideT = 0; this.sprinting = false; this.ads = 0;
     this.alive = true; this.hp = 100; this.maxHp = 100; this.lastHurt = -99; this.mantle = null; this.bob = 0; this.stepD = 0; this.roll = 0; this.fireCd = 0; this.reloadT = 0; this.swapT = 0; this.bloom = 0; this.invuln = 0; this.boostT = 0; this.vm = null;
     this.stats = { kills: 0, deaths: 0, head: 0, shots: 0, hits: 0, streak: 0, best: 0 }; this.hurtDirs = []; this.deadT = 0; this.cur = 0; this.weapons = []; this.equip = []; this.perks = new Set(); this.eye = CFG.EYE; this.fallT = 0;
   }
@@ -1097,11 +1262,11 @@ class Player {
     this.equip = p.equip.map((id) => ({ id, n: EQUIP[id].count })); this.buildVM();
   }
   get w() { return WEAPONS[this.weapons[this.cur].id]; } get ws() { return this.weapons[this.cur]; }
-  spawn(x, z, yaw) { this.pos.set(x, groundAt(x, z, CFG.RADIUS, 5), z); this.yaw = yaw; this.pitch = 0; this.vx = this.vz = this.vy = 0; this.hp = this.maxHp; this.alive = true; this.invuln = 2.2; this.mantle = null; this.slideT = 0; this.recoil = 0; this.reloadT = 0; this.swapT = 0.4; this.deadT = 0; this.fallT = 0; this.weapons.forEach((s) => { s.mag = WEAPONS[s.id].mag; s.reserve = Math.max(s.reserve, WEAPONS[s.id].reserve * 0.6); }); this.equip.forEach((e) => { e.n = EQUIP[e.id].count; }); if (this.body) { this.body.rig._dropLayers(0); this.body.rig.cur = null; } }
+  spawn(x, z, yaw) { this.pos.set(x, groundAt(x, z, CFG.RADIUS, 5), z); this.yaw = yaw; this.pitch = 0; this.vx = this.vz = this.vy = 0; this.hp = this.maxHp; this.alive = true; this.invuln = 2.2; this.mantle = null; this.slideT = 0; this.recoil = 0; this.reloadT = 0; this.swapT = 0.4; this.deadT = 0; this.fallT = 0; this.weapons.forEach((s) => { s.mag = WEAPONS[s.id].mag; s.reserve = Math.max(s.reserve, WEAPONS[s.id].reserve * 0.6); }); this.equip.forEach((e) => { e.n = EQUIP[e.id].count; }); this.prone = false; this.proneK = 0; this.dodgeCd = 0; this.dodgeT = 0; this.crouched = false; if (this.body) this.body.rig.reset(); }
   /* ---------------------------- first-person viewmodel ------------------- */
   buildVM() {
     if (this.vm) viewScene.remove(this.vm.root);
-    const root = new THREE.Group(), camo = CAMOS[G.profile.camo % CAMOS.length].c; viewScene.add(root);
+    const root = new THREE.Group(), camo = new THREE.Color(lookOf(G.profile.look).shirt).getHex(); viewScene.add(root);
     const sleeve = new THREE.MeshStandardMaterial({ color: new THREE.Color(camo).multiplyScalar(0.55), roughness: 0.9 }), glove = new THREE.MeshStandardMaterial({ color: 0x1b1b1d, roughness: 0.6 });
     const limb = (m) => { const l = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m); root.add(l); return l; };
     const guns = this.weapons.map((s) => { const g = makeGun(s.id); g.visible = false; root.add(g); return g; });
@@ -1111,8 +1276,7 @@ class Player {
     guns.forEach((g, i) => { g.visible = i === this.cur; });
     [this.vm.rArm, this.vm.lArm, this.vm.rHand, this.vm.lHand].forEach((m) => { m.visible = false; });
     if (this.body) { if (this.body.root.parent) this.body.root.parent.remove(this.body.root); this.body.guns.forEach((g) => G.scene.remove(g)); }
-    const want = G.profile.avatar || 'mannequin', gl = (want === 'mannequin' ? G.assets.mannequin : LOB.cache[want]) || null, kind = gl ? want : 'mannequin';
-    this.body = new Body(gl || G.assets.mannequin, kind); this.body.setGuns(this.weapons.map((s) => s.id)); this.view = G.settings.view === 'tp' ? 'tp' : 'fp'; this.body.setMode(this.view); this.vm.root.visible = this.view === 'fp';
+    this.body = new Body(); this.body.setGuns(this.weapons.map((s) => s.id)); this.view = G.settings.view === 'tp' ? 'tp' : 'fp'; this.body.setMode(this.view); this.vm.root.visible = this.view === 'fp';
   }
   toggleView() { this.view = this.view === 'fp' ? 'tp' : 'fp'; G.settings.view = this.view; saveSettings(); if (this.body) this.body.setMode(this.view); this.vm.root.visible = this.view === 'fp'; if (this.view === 'fp' && this.body) this.body.guns.forEach((g) => { g.visible = false; }); G.hud && G.hud.say(this.view === 'tp' ? 'THIRD PERSON' : 'FIRST PERSON'); }
   vmUpdate(dt) {
@@ -1149,27 +1313,34 @@ class Player {
     const wantAds = IN.ads && this.reloadT <= 0 && !this.sprinting; this.ads = clamp(this.ads + (wantAds ? 1 : -1) * dt / (this.w.scope ? 0.25 : 0.14), 0, 1);
     // stance
     if (IN.crouch) { IN.crouch = false; if (this.sprinting && hyp(this.vx, this.vz) > 6.2 && this.onGround && !this.slideT) { this.slideT = 0.85; const s = CFG.SLIDE * (this.perks.has('marathon') ? 1.04 : 1); this.vx = -Math.sin(this.yaw) * s; this.vz = -Math.cos(this.yaw) * s; G.snd.slide(); G.hud.haptic(10); } else this.crouched = !this.crouched; }
+    if (IN.prone) { IN.prone = false; if (this.sprinting && this.onGround && this.slideT <= 0 && !this.prone) { this.vy = 3.2; this.onGround = false; const s_ = CFG.SPRINT * 1.1; this.vx = -Math.sin(this.yaw) * s_; this.vz = -Math.cos(this.yaw) * s_; this.prone = true; this.crouched = false; this.body && this.body.rig.doAct('dive', 0.7); G.snd.slide(); } else { this.prone = !this.prone; if (this.prone) { this.crouched = false; this.slideT = 0; } } }
+    this.dodgeCd = Math.max(0, this.dodgeCd - dt); this.dodgeT = Math.max(0, this.dodgeT - dt);
+    if (IN.dodge) { IN.dodge = false; if (this.dodgeCd <= 0 && this.onGround && !this.mantle && this.slideT <= 0) {
+      let dx_ = -Math.sin(this.yaw) * IN.mz + Math.cos(this.yaw) * IN.mx, dz_ = -Math.cos(this.yaw) * IN.mz - Math.sin(this.yaw) * IN.mx; const dl_ = hyp(dx_, dz_); if (dl_ < 0.2) { dx_ = Math.sin(this.yaw); dz_ = Math.cos(this.yaw); } else { dx_ /= dl_; dz_ /= dl_; }
+      const side = IN.mx * (IN.mz > 0.4 ? 0 : 1), back = IN.mz < -0.4 && Math.abs(IN.mx) < 0.5, dv = 10.5; this.vx = dx_ * dv; this.vz = dz_ * dv; this.dodgeT = 0.5; this.dodgeCd = 1.5; this.prone = false; this.crouched = false; this.invuln = Math.max(this.invuln, 0.35); this.ads = 0;
+      if (this.body) this.body.rig.doAct('roll', 0.55, { side: Math.sign(side) * (Math.abs(side) > 0.5 ? 1 : 0), back }); G.snd.slide(); G.hud.haptic(15); this.dodgeKick = 1; } }
     if (this.slideT > 0) { this.slideT -= dt; if (hyp(this.vx, this.vz) < 3.4) this.slideT = 0; }
-    const crouchWant = this.crouched || this.slideT > 0 ? 1 : 0; this.crouchK = damp(this.crouchK, crouchWant, 14, dt);
-    this.eye = lerp(CFG.EYE, this.slideT > 0 ? CFG.EYE_SLIDE : CFG.EYE_CROUCH, this.crouchK);
+    const crouchWant = this.crouched || this.slideT > 0 || this.prone ? 1 : 0; this.crouchK = damp(this.crouchK, crouchWant, 14, dt); this.proneK = damp(this.proneK, this.prone ? 1 : 0, 10, dt);
+    this.eye = lerp(lerp(CFG.EYE, this.slideT > 0 ? CFG.EYE_SLIDE : CFG.EYE_CROUCH, this.crouchK), 0.5, this.proneK);
     // wish dir
     _fwd.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)); _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     let wx = _fwd.x * IN.mz + _right.x * IN.mx, wz = _fwd.z * IN.mz + _right.z * IN.mx; const wl = hyp(wx, wz); if (wl > 1) { wx /= wl; wz /= wl; }
     const mag = Math.min(1, wl), movingIn = mag > 0.05;
-    const wantSprint = (IN.sprint || IN.stickMag > 0.93 || G.settings.autoSprint) && IN.mz > 0.2 && !IN.ads && !(IN.fire && this.fireCd > 0) && this.reloadT <= 0 && !this.crouched;
+    const wantSprint = (IN.sprint || IN.stickMag > 0.93 || G.settings.autoSprint) && IN.mz > 0.2 && !IN.ads && !(IN.fire && this.fireCd > 0) && this.reloadT <= 0 && !this.crouched && !this.prone && this.dodgeT <= 0;
     this.sprinting = wantSprint && movingIn; if (this.sprinting && this.ads > 0) this.ads = 0;
-    let sp = this.slideT > 0 ? 0 : (this.crouched ? CFG.CROUCH : (this.ads > 0.4 ? lerp(CFG.WALK, CFG.ADS, this.ads) : (this.sprinting ? CFG.SPRINT : CFG.WALK)));
+    let sp = this.slideT > 0 ? 0 : (this.prone ? 1.6 : this.crouched ? CFG.CROUCH : (this.ads > 0.4 ? lerp(CFG.WALK, CFG.ADS, this.ads) : (this.sprinting ? CFG.SPRINT : CFG.WALK)));
     sp *= this.w.move * (this.perks.has('marathon') ? 1.06 : 1) * (this.boostT > 0 ? 1.28 : 1) * (mag < 1 ? Math.max(0.5, mag) : 1);
     if (this.mantle) { this.mantleStep(dt); }
     else {
-      const acc = this.slideT > 0 ? 0 : this.onGround ? 70 : 11;
-      if (this.slideT > 0) { const k = Math.exp(-dt * 1.7); this.vx *= k; this.vz *= k; }
+      const acc = this.slideT > 0 || this.dodgeT > 0.15 ? 0 : this.onGround ? 70 : 11;
+      if (this.dodgeT > 0.15) { const k = Math.exp(-dt * 2.2); this.vx *= k; this.vz *= k; } else if (this.slideT > 0) { const k = Math.exp(-dt * 1.7); this.vx *= k; this.vz *= k; }
+      else if (this.dodgeT > 0.15) { /* committed dodge */ }
       else if (movingIn) { const tx = wx / Math.max(wl, 1e-4) * sp * mag, tz = wz / Math.max(wl, 1e-4) * sp * mag, dx = tx - this.vx, dz = tz - this.vz, dl = hyp(dx, dz), st = Math.min(dl, acc * dt); if (dl > 1e-5) { this.vx += dx / dl * st; this.vz += dz / dl * st; } }
       else { const l = hyp(this.vx, this.vz), st = Math.min(l, (this.onGround ? 55 : 2) * dt); if (l > 1e-5) { this.vx -= this.vx / l * st; this.vz -= this.vz / l * st; } }
-      if (IN.jump) { IN.jump = false; if (this.onGround && this.slideT <= 0) { this.vy = CFG.JUMP; this.onGround = false; this.crouched = false; G.snd.jump(); } else if (!this.onGround) this.tryMantle(wx, wz, wl); }
+      if (IN.jump) { IN.jump = false; if (this.prone) { this.prone = false; } else if (this.onGround && this.slideT <= 0) { this.vy = CFG.JUMP; this.onGround = false; this.crouched = false; G.snd.jump(); } else if (!this.onGround) this.tryMantle(wx, wz, wl); }
       if (!this.onGround) this.vy -= CFG.GRAV * dt;
       // horizontal move + collision
-      const feet = this.pos.y, r = CFG.RADIUS, hgt = lerp(CFG.HEIGHT, 1.2, this.crouchK); let nx = this.pos.x + this.vx * dt, nz = this.pos.z + this.vz * dt;
+      const feet = this.pos.y, r = CFG.RADIUS, hgt = lerp(lerp(CFG.HEIGHT, 1.2, this.crouchK), 0.65, this.proneK); let nx = this.pos.x + this.vx * dt, nz = this.pos.z + this.vz * dt;
       nx = clamp(nx, -CFG.HALF + 0.6, CFG.HALF - 0.6); nz = clamp(nz, -CFG.HALF + 0.6, CFG.HALF - 0.6);
       const res = resolveXZ(nx, nz, r, feet, hgt);
       if (res.hit) { const dot = this.vx * res.nx + this.vz * res.nz; if (dot < 0) { this.vx -= dot * res.nx; this.vz -= dot * res.nz; } if (!this.onGround || IN.jump) this.tryMantle(wx, wz, wl); }
@@ -1214,7 +1385,7 @@ class Player {
   tryFire() {
     const s = this.ws, w = this.w; if (this.fireCd > 0 || this.reloadT > 0 || this.sprinting && false) return;
     if (s.mag <= 0) { if (this.fireCd <= 0) { G.snd.dry(); this.fireCd = 0.3; if (s.reserve > 0) this.startReload(); else G.hud.say('NO AMMO'); } return; }
-    s.mag--; this.fireCd = 60 / w.rpm; this.stats.shots++; this.sprinting = false;
+    s.mag--; if (this.body) this.body.rig.fire(); this.fireCd = 60 / w.rpm; this.stats.shots++; this.sprinting = false;
     const air = !this.onGround ? 2 : 1, move = 1 + clamp(hyp(this.vx, this.vz) / 8, 0, 1) * 0.9, steady = this.perks.has('coldblood') ? 0.78 : 1;
     const spread = (lerp(w.spread, w.ads, this.ads) * move * air * steady * lerp(1, 0.75, this.crouchK) + this.bloom * 0.004);
     G.camera.updateMatrixWorld(); const org = G.camera.position, fw = V3(0, 0, -1).applyQuaternion(G.camera.quaternion), rt = V3(1, 0, 0).applyQuaternion(G.camera.quaternion), up = V3(0, 1, 0).applyQuaternion(G.camera.quaternion);
@@ -1234,7 +1405,7 @@ class Player {
   useEquipSlot(i) { const e = this.equip[i]; if (e) this.useEquip(e.id); }
   useEquip(id) {
     const e = this.equip.find((q) => q.id === id); if (!e || e.n <= 0 || !this.alive) return false;
-    if (id === 'frag') { e.n--; G.match.throwGrenade(this); G.snd.pin(); G.hud.haptic(20); }
+    if (id === 'frag') { e.n--; if (this.body) this.body.rig.doAct('throw', 0.55); G.match.throwGrenade(this); G.snd.pin(); G.hud.haptic(20); }
     else if (id === 'medkit') { if (this.hp >= this.maxHp) return false; e.n--; this.hp = Math.min(this.maxHp, this.hp + 70); G.snd.heal(); G.hud.say('+70 HEALTH'); G.hud.haptic(30); }
     else if (id === 'uav') { e.n--; G.match.uavT = 10; G.snd.streak(); G.hud.banner('UAV ONLINE', 'Enemies revealed for 10s'); }
     else if (id === 'boost') { e.n--; this.boostT = 7; G.snd.heal(); G.hud.say('ADRENALINE'); G.hud.haptic(30); }
@@ -1242,7 +1413,7 @@ class Player {
   }
   addAmmo(mult = 1) { const sc = this.perks.has('scavenger') ? 2 : 1; this.weapons.forEach((s, i) => { const w = WEAPONS[s.id]; s.reserve = Math.min(w.reserve * 2, s.reserve + Math.ceil(w.mag * (i === 0 ? 1.6 : 1.2) * sc * mult)); }); G.snd.pickup(); G.hud.say('+AMMO'); G.hud.haptic(15); }
   hurt(amount, from, kind, attacker) {
-    if (!this.alive || this.invuln > 0) return; this.hp -= amount; this.lastHurt = G.t; G.snd.hurt(); G.hud.hurt(amount); G.hud.haptic(amount > 30 ? 60 : 25);
+    if (!this.alive || this.invuln > 0) return; this.hp -= amount; this.lastHurt = G.t; if (this.body) this.body.rig.hit(1); G.snd.hurt(); G.hud.hurt(amount); G.hud.haptic(amount > 30 ? 60 : 25);
     if (from) this.hurtDirs.push({ a: Math.atan2(from.x - this.pos.x, from.z - this.pos.z), t: 1.6 });
     if (this.reloadT > 0 && amount > 20) { /* keep reloading */ }
     if (this.hp <= 0) { this.hp = 0; this.die(attacker, kind); }
@@ -1280,58 +1451,55 @@ function solveArm(arm, target, pole, w = 1) {
   u.updateMatrixWorld(true);
 }
 function armChain(hand) { const l = hand && hand.parent && hand.parent.isBone ? hand.parent : null, u = l && l.parent && l.parent.isBone ? l.parent : null; return u && l ? { u, l, w: hand } : null; }
-const NOM = { Walk_Loop: 1.45, Jog_Fwd_Loop: 3.5, Sprint_Loop: 5.6 };
-/* choose the animation for any character type. speed in m/s */
+/* choose the animation state for any character. speed in m/s */
 function driveRig(rig, speed, o = {}) {
-  const k = rig.kind; speed = Number.isFinite(speed) ? speed : 0;
-  if (k === 'ual') {
-    const crouch = !!o.crouch, lower = speed < 0.35 ? (crouch ? 'Crouch_Idle_Loop' : 'Idle_Loop') : crouch ? 'Crouch_Fwd_Loop' : speed < 3.0 ? 'Walk_Loop' : speed < 6.4 ? 'Jog_Fwd_Loop' : 'Sprint_Loop';
-    const ts = lower.endsWith('Idle_Loop') ? 1 : clamp(speed / ({ Walk_Loop: 1.45, Jog_Fwd_Loop: 3.5, Sprint_Loop: 5.6, Crouch_Fwd_Loop: 1.25 }[lower]), 0.6, 1.7);
-    rig.layered('Pistol_Aim_Neutral', lower, ts, 0.18);
-  } else if (k === 'cop') { if (speed < 0.35) rig.play('Pistol Aim', { fade: 0.2 }); else rig.play('Pistol Run', { fade: 0.2, timeScale: clamp(speed / 4.2, 0.7, 1.5) }); }
-  else if (k === 'hero') { if (speed < 0.35) rig.play('Standing Idle', { fade: 0.2 }); else rig.play(speed < 3 ? 'Slow Run' : speed < 6.2 ? 'Medium Run' : 'Fast Run', { fade: 0.2, timeScale: clamp(speed / 5, 0.7, 1.4) }); }
-  else if (k === 'soldier') rig.locomoteDir(speed, { fwd: 1, rgt: 0, armed: true, aim: !!o.aim, crouch: !!o.crouch });
-  else rig.locomote && rig.locomote(speed, { armed: true });
+  const I = rig.inp; speed = Number.isFinite(speed) ? speed : 0;
+  I.sp = speed; I.fw = o.fwd != null ? o.fwd : speed; I.rt = o.rgt || 0; I.crouch = !!o.crouch; I.prone = !!o.prone; I.slide = !!o.slide; I.air = !!o.air; I.vy = o.vy || 0; I.sprint = !!o.sprint; I.ads = o.ads || 0; I.turn = o.turn || 0; I.climb = !!o.climb; I.pitch = o.pitch || 0; I.aim = o.aim ? 1 : 0;
 }
-/* world-space gun held in the right hand, barrel along (yaw, pitch); left hand IK to the foregrip */
-const _fw = V3(), _rt = V3();
-function holdGun(gun, rig, yaw, pitch, len, ikW = 1) {
-  const hand = rig._hr || (rig._hr = rig.handBone('r')); if (!hand) return; hand.getWorldPosition(gun.position);
-  gun.rotation.order = 'YXZ'; gun.rotation.set(pitch, yaw, 0); const cy = Math.cos(yaw), sy = Math.sin(yaw);
-  gun.position.x += -sy * len * 0.05; gun.position.z += -cy * len * 0.05; gun.position.y += 0.02; gun.updateMatrixWorld(true);
-  if (len > 0.3 && ikW > 0) { const hl = rig._hl || (rig._hl = rig.handBone('l')); if (!rig._armL && hl) rig._armL = armChain(hl); if (rig._armL) { _gp.set(0, -0.035, -len * 0.32); gun.localToWorld(_gp); _rt.set(cy, 0, -sy); _pole.copy(_rt).multiplyScalar(-0.6); _pole.y -= 1; solveArm(rig._armL, _gp, _pole, ikW); } }
-}
-const camoColor = () => CAMOS[G.profile.camo % CAMOS.length].c;
-function makeRigFor(gltf, kind, height = 1.78, tintOverride) {
-  const solid = kind === 'mannequin' || !gltf; return new Rig(gltf, { tint: tintOverride ?? camoColor(), height, facing: Math.PI, keepTex: !solid, tintMix: kind === 'soldier' ? 0.3 : 0, rough: 0.7, metal: 0.1, scaleXZ: 1 });
-}
+/* gun held on the chest with both hands (two-bone IK), drawn smaller than the first-person model */
+function holdGun(gun, rig, yaw, pitch, len, ikW = 1) { rig.gunPose(gun, yaw, pitch, len, ikW); }
+function playerLook() { return lookOf(G.profile.look); }
 /* The player's own character (first-person arms + third-person body) */
 class Body {
-  constructor(gltf, kind) {
-    this.kind = kind; this.rig = makeRigFor(gltf, kind, 1.78); this.root = this.rig.root; this.head = this.rig.headBone(); this.hr = this.rig.handBone('r'); this.hl = this.rig.handBone('l');
-    this.armR = armChain(this.hr); this.armL = armChain(this.hl); this.mode = null; this.guns = []; this.speed = 0;
-    this.root.traverse((o) => { if (o.isMesh || o.isSkinnedMesh) o.frustumCulled = false; });
+  constructor() {
+    this.rig = new Puppet(playerLook(), { height: 1.78 }); this.root = this.rig.root; this.armR = { u: this.rig.j.uaR, l: this.rig.j.faR, w: this.rig.j.hR }; this.armL = { u: this.rig.j.uaL, l: this.rig.j.faL, w: this.rig.j.hL };
+    this.mode = null; this.guns = []; this.speed = 0; this._lk = 0;
   }
   setMode(mode) {
     if (this.mode === mode) return; this.mode = mode; if (this.root.parent) this.root.parent.remove(this.root); (mode === 'fp' ? viewScene : G.scene).add(this.root);
-    this.root.traverse((o) => { if (o.isMesh || o.isSkinnedMesh) { o.castShadow = mode === 'tp'; o.receiveShadow = mode === 'tp'; } });
-    this.root.scale.setScalar(mode === 'fp' ? 1.1 : 1); this.root.rotation.set(0, 0, 0); this.rig.update(0.001);
+    this.root.traverse((o) => { if (o.isMesh) { o.castShadow = mode === 'tp'; } }); this.rig.setFP(mode === 'fp'); this.root.rotation.set(0, 0, 0); this.rig.update(0.001);
   }
   setGuns(ids) { this.guns.forEach((g) => G.scene.remove(g)); this.guns = ids.map((id) => { const g = makeGun(id); g.visible = false; g.traverse((o) => { if (o.isMesh) o.castShadow = true; }); G.scene.add(g); return g; }); }
-  /* first person: body hangs off the camera, arms reach the (animated) viewmodel gun */
+  /* first person: the arms hang off the camera and reach the (animated) viewmodel gun */
   updateFP(dt, gun, w) {
-    const r = this.rig; driveRig(r, 0); r.update(dt);
-    this.root.position.set(0, 0, 0); this.root.rotation.set(0, 0, 0); this.root.updateMatrixWorld(true);
-    if (this.head) { this.head.scale.setScalar(0.001); this.root.updateMatrixWorld(true); this.head.getWorldPosition(_h); this.root.position.set(0.03 - _h.x, -0.02 - _h.y, -0.2 - _h.z); }
+    const r = this.rig, I = r.inp; I.sp = 0; I.fw = 0; I.rt = 0; I.crouch = I.prone = I.slide = I.air = I.sprint = false; r.update(dt);
+    this.root.position.set(0, 0, 0); this.root.rotation.set(0, 0, 0); this.root.scale.setScalar(1); this.root.updateMatrixWorld(true);
+    r.j.head.getWorldPosition(_h); this.root.position.set(0.0 - _h.x, -0.03 - _h.y, -0.12 - _h.z);
     this.root.updateMatrixWorld(true); gun.updateMatrix();
-    const grip = V3(0.0, -0.03, 0.03).applyMatrix4(gun.matrix), fore = V3(0, -0.035, -w.len * 0.3).applyMatrix4(gun.matrix);
-    solveArm(this.armR, grip, V3(0.6, -1, 0.2), 1); if (w.len > 0.3) solveArm(this.armL, fore, V3(-0.6, -1, 0.2), 1);
+    const grip = V3(0.0, -0.03, 0.05).applyMatrix4(gun.matrix), fore = V3(0, -0.035, -w.len * 0.3).applyMatrix4(gun.matrix);
+    solveArm(this.armR, grip, V3(0.6, -1, 0.3), 1); if (w.len > 0.3) solveArm(this.armL, fore, V3(-0.6, -1, 0.3), 1);
   }
   updateTP(dt, p, gunId) {
-    const r = this.rig, sp = hyp(p.vx, p.vz); this.speed = damp(this.speed, sp, 12, dt); driveRig(r, this.speed, { crouch: p.crouchK > 0.5 }); r.update(dt);
-    this.root.position.set(p.pos.x, p.pos.y, p.pos.z); this.root.rotation.set(p.slideT > 0 ? -0.5 : 0, p.yaw, 0); this.root.updateMatrixWorld(true);
-    this.guns.forEach((g, i) => { g.visible = false; }); const g = this.guns[p.cur]; if (g) { g.visible = p.alive; holdGun(g, r, p.yaw, clamp(p.pitch + p.recoil, -0.9, 0.9), WEAPONS[gunId].len, 1); }
+    const r = this.rig, sp = hyp(p.vx, p.vz); this.speed = damp(this.speed, sp, 12, dt); this.root.scale.setScalar(r.sc);
+    const sy = Math.sin(p.yaw), cy = Math.cos(p.yaw);
+    driveRig(r, this.speed, { fwd: -(p.vx * sy + p.vz * cy), rgt: p.vx * cy - p.vz * sy, crouch: p.crouched && !p.prone, prone: p.prone, slide: p.slideT > 0, air: !p.onGround && !p.mantle, vy: p.vy, sprint: p.sprinting, ads: p.ads, climb: !!p.mantle, pitch: p.pitch, aim: 1 });
+    if (p.landKick > this._lk + 0.05) r.land(p.landKick); this._lk = p.landKick || 0;
+    r.rel = p.reloadT > 0 ? clamp(1 - p.reloadT / Math.max(0.5, p.w.reload), 0, 1) : 0;
+    r.update(dt); this.root.position.set(p.pos.x, p.pos.y, p.pos.z); this.root.rotation.set(0, p.yaw, 0); this.root.updateMatrixWorld(true);
+    this.guns.forEach((g) => { g.visible = false; }); const g = this.guns[p.cur]; if (g) { g.visible = p.alive; holdGun(g, r, p.yaw, clamp(p.pitch + p.recoil, -0.9, 0.9), WEAPONS[gunId].len, 1); }
   }
+}
+/* ---- bot appearance + archetype helpers ---- */
+const cssHex = (n) => '#' + (typeof n === 'number' ? n : 0x888888).toString(16).padStart(6, '0');
+const botPants = (i) => PANTSC[(i * 3 + 1) % PANTSC.length];
+function botLook(A, team, i, tc) {
+  const l = Object.assign({}, DEFAULT_LOOK, { skin: SKINS[(i * 5 + 2) % SKINS.length], hairC: HAIRS[(i * 3) % HAIRS.length], hair: (A.hairs || HAIR_STYLES)[(i * 7) % (A.hairs || HAIR_STYLES).length] }, A.look);
+  if (A.hats) l.hat = A.hats[i % A.hats.length]; if (!A.look.hatC) l.hatC = ['#2b3038', '#3a3f30', '#4a4f3c', '#5b4a37'][i % 4];
+  l.shirt = cssHex(tc); return l;
+}
+function pickArch(counts) {
+  let tot = 0; const w = ARCH_IDS.map((k) => { let x = ARCH[k].w; if (k === 'juggernaut' && (counts[k] | 0) >= 1) x = 0; if (k === 'heavy' && (counts[k] | 0) >= 2) x *= 0.2; if ((counts[k] | 0) >= 3) x *= 0.3; tot += x; return x; });
+  let r = Math.random() * tot; for (let i = 0; i < w.length; i++) { r -= w[i]; if (r <= 0) return ARCH_IDS[i]; } return 'grunt';
 }
 /* ================================== BOTS ================================== */
 const CALLSIGNS = ['Viper', 'Ghost', 'Nova', 'Reaper', 'Hex', 'Rook', 'Blaze', 'Echo', 'Dagger', 'Onyx', 'Havoc', 'Raven', 'Cobra', 'Frost', 'Talon', 'Zero', 'Atlas', 'Mako'];
@@ -1342,18 +1510,18 @@ function makeHotspots() {
   HOTSPOTS = raw.map(([x, z]) => { const c = navNearest(x, z); return navPos(c, {}); });
 }
 class Bot {
-  constructor(i, team, name) {
-    this.i = i; this.id = 'b' + i; this.team = team; this.name = name; this.x = 0; this.y = 0; this.z = 0; this.yaw = 0; this.alive = false; this.hp = 100; this.kills = 0; this.deaths = 0;
+  constructor(i, team, name, arch) {
+    this.i = i; this.id = 'b' + i; this.team = team; this.name = name; this.x = 0; this.y = 0; this.z = 0; this.yaw = 0; this.alive = false; this.arch = arch || 'grunt'; this.A = ARCH[this.arch]; this.maxHp = this.A.hp; this.hp = this.maxHp; this.spdK = this.A.spd; this.traits = new Set(this.A.traits); this.stance = 0; this.stanceT = 0; this.slideT = 0; this.rollT = 0; this.rollCd = 0; this.hopT = 0; this.healT = 0; this.lastHurtT = -99; this.eyeH = 1.6; this.hgt = 1.75; this.rad = 0.4; this.headR = 0.2; this.headDrop = 0.13; this._vx = 0; this._vz = 0; this.kills = 0; this.deaths = 0;
     const tc = TEAM_COL[team] || [0xc4493f, 0x3f78c4, 0xc49a3f, 0x7a3fc4, 0x3fc48a, 0xc43f8a, 0x8ac43f, 0x3fa0c4, 0xb0b0b0, 0xc47a3f, 0x5a7ac4, 0xc4c43f][i % 12];
-    this.rig = new Rig(G.assets.mannequin, { tint: tc, height: CFG.BOT_H, facing: Math.PI, rough: 0.7, metal: 0.15, emissive: tc, emissiveI: 0.07 }); this.root = this.rig.root; this.root.visible = false; G.scene.add(this.root);
+    this.rig = new Puppet(botLook(this.A, team, i, tc), Object.assign({ height: CFG.BOT_H, scale: this.A.scale, bulk: this.A.bulk, teamC: cssHex(tc), shirt: this.A.opt && this.A.opt.shirtFix || cssHex(tc), pants: botPants(i) }, this.A.opt || {})); this.root = this.rig.root; this.root.visible = false; G.scene.add(this.root);
     this.gun = null; this.wid = 'ar1'; this.state = 'ROAM'; this.path = null; this.pi = 0; this.goal = null; this.target = null; this.seenT = -99; this.lastSeen = null; this.thinkT = rand(0, 0.3); this.fireCd = 0; this.burst = 0; this.strafe = 1; this.strafeT = 0; this.react = 0; this.idleT = 0; this.stuckT = 0; this.lastPos = { x: 0, z: 0 }; this.respawnAt = 0; this.pingT = 0; this.aimYaw = 0; this.aimPitch = 0; this.hit = 0; this.deadT = 0; this.vis = 1; this.moveSp = 0; this.repathT = 0;
     if (team === 'blue') this.makeTag();
   }
   makeTag() { const c = cv(0, 256, 64), x = c.getContext('2d'); x.fillStyle = 'rgba(8,16,28,0.55)'; x.fillRect(0, 12, 256, 40); x.fillStyle = '#7fb4ff'; x.font = 'bold 30px Arial'; x.textAlign = 'center'; x.fillText(this.name, 128, 43); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; this.tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true })); this.tag.scale.set(1.1, 0.28, 1); this.tag.renderOrder = 20; this.root.add(this.tag); this.tag.position.y = 2.25; }
   isEnemyOf(o) { return G.match.mode.teams ? this.team !== o.team : this !== o; }
   spawnAt(p) {
-    this.x = p.x; this.z = p.z; this.y = groundAt(p.x, p.z, 0.4, 5); this.yaw = rand(0, 6.28); this.hp = 100; this.alive = true; this.state = 'ROAM'; this.target = null; this.path = null; this.goal = null; this.deadT = 0; this.root.visible = true; this.root.scale.setScalar(1); this.rig.cancelOnce && this.rig.cancelOnce(); this.rig._dropLayers(0); this.rig.cur = null; driveRig(this.rig, 0);
-    if (this.gun) G.scene.remove(this.gun); this.wid = pick(BOT_WEAPONS); this.gun = makeGun(this.wid); this.gun.traverse((o) => { if (o.isMesh) o.castShadow = true; }); G.scene.add(this.gun); this.fireCd = 0.5; this.invuln = 1.5; this.ammo = WEAPONS[this.wid].mag; this.reloading = 0;
+    this.x = p.x; this.z = p.z; this.y = groundAt(p.x, p.z, 0.4, 5); this.yaw = rand(0, 6.28); this.hp = this.maxHp; this.alive = true; this.stance = 0; this.slideT = 0; this.rollT = 0; this.hopT = 0; this.lastHurtT = -99; this.state = 'ROAM'; this.target = null; this.path = null; this.goal = null; this.deadT = 0; this.root.visible = true; this.root.scale.setScalar(this.rig.sc); this.rig.reset(); driveRig(this.rig, 0);
+    if (this.gun) G.scene.remove(this.gun); this.wid = pick(this.A.weapons); this.gun = makeGun(this.wid); this.gun.traverse((o) => { if (o.isMesh) o.castShadow = true; }); G.scene.add(this.gun); this.fireCd = 0.5; this.invuln = 1.5; this.ammo = WEAPONS[this.wid].mag; this.reloading = 0;
   }
   pickGoal() {
     const m = G.match; let g; const r = Math.random();
@@ -1363,7 +1531,7 @@ class Bot {
   }
   hear(x, z) { if (this.state === 'COMBAT' || !this.alive) return; if (Math.random() < 0.7) { this.goal = { x: x + rand(-6, 6), z: z + rand(-6, 6) }; this.path = navPath(this.x, this.z, this.goal.x, this.goal.z); this.pi = 0; this.state = 'SEARCH'; this.idleT = 0; } }
   perceive() {
-    const m = G.match, D = DIFFS[G.profile.diff], eye = this.y + 1.6; let best = null, bd = 1e9, fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
+    const m = G.match, D = DIFFS[G.profile.diff], eye = this.y + this.eyeH; let best = null, bd = 1e9, fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
     for (const t of m.combatants()) {
       if (t === this || !t.alive && t.alive !== undefined || !this.isEnemyOf(t)) continue; const tx = t.pos ? t.pos.x : t.x, tz = t.pos ? t.pos.z : t.z, ty = t.pos ? t.pos.y : t.y;
       const dx = tx - this.x, dz = tz - this.z, d = hyp(dx, dz); if (d > D.sight || d > bd) continue; const engaged = G.t - this.seenT < 2.5; if (!engaged && (dx * fx + dz * fz) / d < 0.25 && d > 6) continue;
@@ -1380,14 +1548,19 @@ class Bot {
     if (this.state === 'SEARCH' && (!this.path || this.pi >= this.path.length)) { this.idleT += 0.25; if (this.idleT > 2.2) { this.state = 'ROAM'; this.path = null; } }
   }
   damage(amt, by, head) {
-    if (!this.alive || this.invuln > 0) return false; this.hp -= amt; this.hit = 0.12;
+    if (!this.alive || this.invuln > 0) return false;
+    if (by) { const bx = by.pos ? by.pos.x : by.x, bz = by.pos ? by.pos.z : by.z, dx = bx - this.x, dz = bz - this.z, dl = hyp(dx, dz) || 1, front = (-Math.sin(this.yaw) * dx - Math.cos(this.yaw) * dz) / dl;
+      if (this.traits.has('shield') && front > 0.3 && !head) { amt *= 0.2; G.fx && G.fx.spark && G.fx.spark(V3(this.x - Math.sin(this.yaw) * 0.6, this.y + 1.2, this.z - Math.cos(this.yaw) * 0.6)); }
+      if (this.traits.has('armor') && !head) amt *= this.traits.has('boss') ? 0.6 : 0.75; this.rig.hit(Math.sign(front) || 1); }
+    this.hp -= amt; this.hit = 0.12; this.lastHurtT = G.t;
+    if (this.traits.has('roll') && this.rollCd <= 0 && this.rollT <= 0 && this.hp > 0 && Math.random() < 0.45) { this.rollT = 0.55; this.rollCd = rand(2.4, 4); this.rollSide = Math.random() < 0.5 ? -1 : 1; this.rig.doAct('roll', 0.55, { side: this.rollSide }); }
     if (by && this.state !== 'COMBAT') { const bx = by.pos ? by.pos.x : by.x, bz = by.pos ? by.pos.z : by.z; this.goal = { x: bx, z: bz }; this.path = navPath(this.x, this.z, bx, bz); this.pi = 0; this.state = 'SEARCH'; this.seenT = G.t; this.target = by; this.react = G.t + 0.25; }
     if (this.hp <= 0) { this.die(by, head); return true; } return false;
   }
-  die(by, head) { this.alive = false; this.deadT = 0; this.deaths++; this.rig.play('Death', { fade: 0.08, loop: false }); this.state = 'DEAD'; if (by === G.match.player) { /* kill counted by match */ } else if (by && by.kills !== undefined) by.kills++; G.match.onBotDown(this, by, head); }
+  die(by, head) { this.alive = false; this.deadT = 0; this.deaths++; { let v = (Math.random() * 4) | 0; if (by) { const bx = by.pos ? by.pos.x : by.x, bz = by.pos ? by.pos.z : by.z, dl = hyp(bx - this.x, bz - this.z) || 1, front = (-Math.sin(this.yaw) * (bx - this.x) - Math.cos(this.yaw) * (bz - this.z)) / dl; v = front > 0.4 ? (Math.random() < 0.8 ? 0 : 3) : front < -0.4 ? 1 : 2; } this.rig.die(v); } this.state = 'DEAD'; if (by === G.match.player) { /* kill counted by match */ } else if (by && by.kills !== undefined) by.kills++; G.match.onBotDown(this, by, head); }
   update(dt) {
     const m = G.match, D = DIFFS[G.profile.diff];
-    if (!this.alive) { this.deadT += dt; if (this.deadT > 1.0) { const k = clamp((this.deadT - 1.0) / 0.6, 0, 1); this.root.scale.setScalar(1 - k); if (k >= 1) { this.root.visible = false; if (this.gun) this.gun.visible = false; } } this.rig.update(dt); if (this.gun && this.deadT < 1.6) this.alignGun(); if (G.t > this.respawnAt && this.respawnAt > 0 && m.running) { m.respawnBot(this); } return; }
+    if (!this.alive) { this.deadT += dt; if (this.deadT > 1.0) { const k = clamp((this.deadT - 1.0) / 0.6, 0, 1); this.root.scale.setScalar(this.rig.sc * (1 - k)); if (k >= 1) { this.root.visible = false; if (this.gun) this.gun.visible = false; } } this.rig.update(dt); if (this.gun && this.deadT < 1.6) this.alignGun(); if (G.t > this.respawnAt && this.respawnAt > 0 && m.running) { m.respawnBot(this); } return; }
     this.invuln = Math.max(0, (this.invuln || 0) - dt); this.hit = Math.max(0, this.hit - dt); this.pingT = Math.max(0, this.pingT - dt); this.fireCd = Math.max(0, this.fireCd - dt);
     this.thinkT -= dt; if (this.thinkT <= 0) { this.thinkT = 0.22 + Math.random() * 0.08; this.think(); }
     let mvx = 0, mvz = 0, speed = 0, faceT = null;
@@ -1401,6 +1574,16 @@ class Bot {
     } else if (this.path && this.pi < this.path.length) {
       const wp = this.path[this.pi], ex = wp.x - this.x, ez = wp.z - this.z, el = hyp(ex, ez); if (el < 1.1) this.pi++; else { mvx = ex / el; mvz = ez / el; speed = this.state === 'SEARCH' ? 4.6 : 5.0; faceT = Math.atan2(-mvx, -mvz); }
     }
+    // stance + tricks
+    const combat = this.state === 'COMBAT'; this.rollCd -= dt; this.hopT = Math.max(0, this.hopT - dt);
+    if (this.traits.has('prone') || this.traits.has('crouch')) { this.stanceT -= dt; if (combat) { const far = this.target && hyp(this.target.x - this.x, this.target.z - this.z) > 24; if (this.stanceT <= 0) { this.stance = far && this.traits.has('prone') ? 2 : 1; this.stanceT = rand(1.5, 3); } } else if (this.stanceT <= 0) { this.stance = 0; this.stanceT = 0.5; } }
+    else if (combat && !this.traits.has('boss')) { this.stanceT -= dt; if (this.stanceT <= 0) { this.stance = Math.random() < 0.18 ? 1 : 0; this.stanceT = rand(1.2, 3); } } else this.stance = 0;
+    if (this.traits.has('hop') && combat && this.hopT <= 0 && this.slideT <= 0 && Math.random() < dt * 0.35) this.hopT = 0.6;
+    if (this.traits.has('slide') && this.slideT <= 0 && this.rollT <= 0 && this.moveSp > 4 && combat && this.target && hyp(this.target.x - this.x, this.target.z - this.z) > 9 && Math.random() < dt * 0.22) { this.slideT = 0.7; this.sdx = -Math.sin(this.yaw); this.sdz = -Math.cos(this.yaw); }
+    speed *= this.spdK * (this.stance === 2 ? 0.3 : this.stance === 1 ? 0.62 : 1);
+    if (this.slideT > 0) { this.slideT -= dt; const k = this.slideT / 0.7; mvx = this.sdx; mvz = this.sdz; speed = 3 + 7.5 * k; faceT = null; }
+    if (this.rollT > 0) { this.rollT -= dt; const tx = this.target ? this.target.x - this.x : -Math.sin(this.yaw), tz = this.target ? this.target.z - this.z : -Math.cos(this.yaw), tl = hyp(tx, tz) || 1; mvx = -tz / tl * this.rollSide; mvz = tx / tl * this.rollSide; speed = 8.5; this.invuln = Math.max(this.invuln || 0, 0.2); }
+    if (this.traits.has('heal')) { this.healT -= dt; if (this.healT <= 0) { this.healT = 0.5; if (G.t - this.lastHurtT > 3) this.hp = Math.min(this.maxHp, this.hp + 3); for (const o of G.bots) if (o !== this && o.alive && o.team === this.team && o.hp < o.maxHp && hyp(o.x - this.x, o.z - this.z) < 9) o.hp = Math.min(o.maxHp, o.hp + 5); } }
     if (faceT !== null) this.yaw = dampAngle(this.yaw, faceT, this.state === 'COMBAT' ? 10 : 7, dt);
     if (speed > 0) {
       const nx = this.x + mvx * speed * dt, nz = this.z + mvz * speed * dt, g0 = groundAt(this.x, this.z, 0.4, this.y), res = resolveXZ(nx, nz, 0.4, g0, 1.7); this.x = res.x; this.z = res.z;
@@ -1414,10 +1597,15 @@ class Bot {
     // shooting
     if (this.state === 'COMBAT' && this.target && this.target.alive && G.t > this.react) this.tryShoot(dt, D);
     // animation
-    const r = this.rig; driveRig(r, this.moveSp);
+    const r = this.rig, sy_ = Math.sin(this.yaw), cy_ = Math.cos(this.yaw), cmb = this.state === 'COMBAT';
+    this._vx = damp(this._vx, mvx * speed, 10, dt); this._vz = damp(this._vz, mvz * speed, 10, dt);
+    const hopK = this.hopT > 0 ? Math.sin((1 - this.hopT / 0.6) * Math.PI) : 0, low = this.slideT > 0 ? 0.45 : this.stance === 2 ? 0.36 : this.stance === 1 ? 0.72 : 1, sc_ = this.A.scale;
+    this.hgt = 1.75 * sc_ * low; this.eyeH = 1.6 * sc_ * (this.slideT > 0 ? 0.45 : this.stance === 2 ? 0.3 : this.stance === 1 ? 0.68 : 1); this.rad = 0.4 * Math.max(1, this.A.bulk * 0.92); this.headR = 0.2 * Math.max(0.9, sc_); this.headDrop = 0.13 * sc_;
+    driveRig(r, this.moveSp, { fwd: -(this._vx * sy_ + this._vz * cy_), rgt: this._vx * cy_ - this._vz * sy_, crouch: this.stance === 1, prone: this.stance === 2, slide: this.slideT > 0, air: this.hopT > 0, vy: this.hopT > 0 ? (this.hopT > 0.3 ? 4 : -4) : 0, sprint: !cmb && speed > 4.6, aim: cmb, ads: cmb ? 0.55 : 0, pitch: cmb ? this.aimPitch : 0 });
+    r.rel = this.reloading > 0 ? clamp(1 - this.reloading / Math.max(0.5, WEAPONS[this.wid].reload * 1.1), 0, 1) : 0;
     const dCam = G.camera ? hyp(this.x - G.camera.position.x, this.z - G.camera.position.z) : 0; this._af = (this._af || 0) + 1;
-    if (dCam < 30 || this._af % (dCam < 60 ? 2 : 4) === 0) { r.update(dt * (dCam < 30 ? 1 : dCam < 60 ? 2 : 4)); this.root.position.set(this.x, this.y, this.z); this.root.rotation.y = this.yaw; this.alignGun(); }
-    else { this.root.position.set(this.x, this.y, this.z); this.root.rotation.y = this.yaw; }
+    if (dCam < 30 || this._af % (dCam < 60 ? 2 : 4) === 0) { r.update(dt * (dCam < 30 ? 1 : dCam < 60 ? 2 : 4)); this.root.position.set(this.x, this.y + hopK * 0.85, this.z); this.root.rotation.y = this.yaw; this.alignGun(); }
+    else { this.root.position.set(this.x, this.y + hopK * 0.85, this.z); this.root.rotation.y = this.yaw; }
     if (this.tag) this.tag.visible = m.player.alive && hyp(this.x - m.player.pos.x, this.z - m.player.pos.z) < 60;
   }
   aimAt(t, dt, D) {
@@ -1433,7 +1621,7 @@ class Bot {
     const w = WEAPONS[this.wid]; if (this.reloading > 0) { this.reloading -= dt; if (this.reloading <= 0) this.ammo = w.mag; return; } if (this.ammo <= 0) { this.reloading = w.reload * 1.1; return; }
     if (this.fireCd > 0) return; const t = this.target, tx = t.pos ? t.pos.x : t.x, tz = t.pos ? t.pos.z : t.z, ty = (t.pos ? t.pos.y : t.y) + 1.2, dx = tx - this.x, dz = tz - this.z, dist = hyp(dx, dz); if (dist > w.range * 1.1) return;
     if (Math.abs(angDiff(this.aimYaw, Math.atan2(-dx, -dz))) > 0.12) return;
-    const org = V3(this.x - Math.sin(this.aimYaw) * 0.7, this.y + 1.45, this.z - Math.cos(this.aimYaw) * 0.7), dir = V3(tx - org.x, ty - org.y, tz - org.z).normalize();
+    const org = V3(this.x - Math.sin(this.aimYaw) * 0.7, this.y + this.eyeH - 0.15, this.z - Math.cos(this.aimYaw) * 0.7), dir = V3(tx - org.x, ty - org.y, tz - org.z).normalize();
     const tmov = t.pos ? hyp(t.vx || 0, t.vz || 0) : (t.moveSp || 0), cone = (w.spread * 1.1 + (1 - D.aim) * 0.05 + (1 - D.aim) * dist * 0.0014 + tmov * 0.004) * (this.moveSp > 1 ? 1.4 : 1);
     const dmg = w.dmg * (t === G.match.player ? D.dmg : 0.55); G.match.botFire(this, org, dir, w, dmg, cone); this.ammo--;
     this.rig.fire && this.rig.fire(); this.burst--; this.fireCd = 60 / w.rpm;
@@ -1463,7 +1651,7 @@ class Match {
   combatants() { return [this.player, ...G.bots]; }
   start() {
     G.bots.forEach((b) => { G.scene.remove(b.root); if (b.gun) G.scene.remove(b.gun); }); G.bots = []; const names = [...CALLSIGNS].sort(() => Math.random() - 0.5);
-    for (let i = 0; i < this.nBots; i++) { const team = this.mode.teams ? (i < 5 ? 'blue' : 'red') : 'ffa' + i; const b = new Bot(i, team, names[i % names.length]); G.bots.push(b); }
+    const cnt = {}; for (let i = 0; i < this.nBots; i++) { const team = this.mode.teams ? (i < 5 ? 'blue' : 'red') : 'ffa' + i; const cc = cnt[team] || (cnt[team] = {}), ar = pickArch(cc); cc[ar] = (cc[ar] | 0) + 1; const b = new Bot(i, team, names[i % names.length], ar); G.bots.push(b); }
     this.player.team = this.mode.teams ? 'blue' : 'player'; this.player.id = 'p'; this.player.setLoadout(G.profile); this.spawnPlayer(true); G.bots.forEach((b) => b.spawnAt(this.pickSpawn(b.team, b))); this.running = true; G.hud.matchStart(this);
     this.supply = SUPPLY.map((s) => ({ ...s, cd: 0 })); this.banner0 = 3;
   }
@@ -1480,11 +1668,11 @@ class Match {
     const range = w.range, dmgBase = dmgOverride ?? w.dmg; let tWall = rayWorld(org.x, org.y, org.z, dir.x, dir.y, dir.z, range); const wallN = V3(RAY.nx, RAY.ny, RAY.nz); if (tWall < 0) tWall = range; const out = { hit: false, head: false, kill: false, point: V3(), n: tWall < range ? wallN : null };
     let best = null, bt = tWall;
     for (const t of this.combatants()) {
-      if (t === shooter || t.alive === false || !this.isEnemy(shooter, t)) continue; const cx = t.pos ? t.pos.x : t.x, cz = t.pos ? t.pos.z : t.z, fy = t.pos ? t.pos.y : t.y, hgt = t.pos ? lerp(1.75, 1.2, t.crouchK || 0) : 1.75;
+      if (t === shooter || t.alive === false || !this.isEnemy(shooter, t)) continue; const cx = t.pos ? t.pos.x : t.x, cz = t.pos ? t.pos.z : t.z, fy = t.pos ? t.pos.y : t.y, hgt = t.pos ? (t.prone ? 0.65 : lerp(1.75, 1.2, t.crouchK || 0)) : (t.hgt || 1.75), hr = t.headR || 0.2, hd = t.headDrop || 0.13, rad = t.rad || 0.4;
       const dx = org.x - cx, dz = org.z - cz, a = dir.x * dir.x + dir.z * dir.z; if (a < 1e-6) continue;
       // head sphere
-      const hy = fy + hgt - 0.13, hx = cx - org.x, hyy = hy - org.y, hz = cz - org.z, proj = hx * dir.x + hyy * dir.y + hz * dir.z; if (proj > 0) { const d2 = hx * hx + hyy * hyy + hz * hz - proj * proj; if (d2 < 0.2 * 0.2) { const th = proj - Math.sqrt(0.04 - d2); if (th > 0 && th < bt) { bt = th; best = { t, head: true }; continue; } } }
-      const b = 2 * (dir.x * dx + dir.z * dz), c = dx * dx + dz * dz - 0.4 * 0.4, disc = b * b - 4 * a * c; if (disc < 0) continue; const tt = (-b - Math.sqrt(disc)) / (2 * a); if (tt < 0 || tt >= bt) continue; const y = org.y + dir.y * tt; if (y < fy || y > fy + hgt) continue; bt = tt; best = { t, head: false, low: y < fy + 0.7 };
+      const hy = fy + hgt - hd, hx = cx - org.x, hyy = hy - org.y, hz = cz - org.z, proj = hx * dir.x + hyy * dir.y + hz * dir.z; if (proj > 0) { const d2 = hx * hx + hyy * hyy + hz * hz - proj * proj; if (d2 < hr * hr) { const th = proj - Math.sqrt(hr * hr - d2); if (th > 0 && th < bt) { bt = th; best = { t, head: true }; continue; } } }
+      const b = 2 * (dir.x * dx + dir.z * dz), c = dx * dx + dz * dz - rad * rad, disc = b * b - 4 * a * c; if (disc < 0) continue; const tt = (-b - Math.sqrt(disc)) / (2 * a); if (tt < 0 || tt >= bt) continue; const y = org.y + dir.y * tt; if (y < fy || y > fy + hgt) continue; bt = tt; best = { t, head: false, low: y < fy + 0.7 };
     }
     out.point.copy(org).addScaledVector(dir, bt);
     if (best) {
@@ -1609,7 +1797,7 @@ class HUD {
     const E = this.el, tap = (id, down, up) => { const e = document.getElementById(id); if (!e) return; e.addEventListener('pointerdown', (ev) => { ev.preventDefault(); ev.stopPropagation(); try { e.setPointerCapture(ev.pointerId); } catch {} e.classList.add('down'); down && down(ev); }); const rel = (ev) => { e.classList.remove('down'); up && up(ev); }; e.addEventListener('pointerup', rel); e.addEventListener('pointercancel', rel); };
     tap('b-fire', () => { IN.fire = true; }, () => { IN.fire = false; }); tap('b-fire2', () => { IN.fire = true; }, () => { IN.fire = false; });
     let adsOn = false; tap('b-ads', () => { adsOn = !adsOn; IN.ads = adsOn; document.getElementById('b-ads').classList.toggle('on', adsOn); }); this.adsReset = () => { adsOn = false; IN.ads = false; document.getElementById('b-ads').classList.remove('on'); };
-    tap('b-jump', () => { IN.jump = true; }); tap('b-view', () => { IN.view = true; }); tap('b-crouch', () => { IN.crouch = true; }); tap('b-reload', () => { IN.reload = true; }); tap('b-swap', () => { IN.swap = true; }); tap('b-frag', () => { IN.frag = true; }); tap('b-tac', () => { IN.tac = true; }); tap('b-pause', () => { openPause(); });
+    tap('b-jump', () => { IN.jump = true; }); tap('b-view', () => { IN.view = true; }); tap('b-crouch', () => { IN.crouch = true; }); tap('b-prone', () => { IN.prone = true; }); tap('b-dodge', () => { IN.dodge = true; }); tap('b-reload', () => { IN.reload = true; }); tap('b-swap', () => { IN.swap = true; }); tap('b-frag', () => { IN.frag = true; }); tap('b-tac', () => { IN.tac = true; }); tap('b-pause', () => { openPause(); });
     // joystick
     const zl = E['zone-l'], st = this.stick;
     zl.addEventListener('pointerdown', (ev) => { if (st.id !== null) return; st.id = ev.pointerId; zl.setPointerCapture(ev.pointerId); const r = zl.getBoundingClientRect(); st.ox = ev.clientX; st.oy = ev.clientY; E.stick.style.cssText = `left:${ev.clientX - r.left}px;top:${ev.clientY - r.top}px`; E.stick.classList.add('on'); E.knob.style.transform = 'translate(0,0)'; });
@@ -1623,7 +1811,7 @@ class HUD {
     // keyboard + mouse
     const keys = {}; const kd = (e) => {
       if (G.state !== 'play') return; if (e.repeat) return; const k = e.code; keys[k] = true;
-      if (k === 'Space') IN.jump = true; else if (k === 'KeyR') IN.reload = true; else if (k === 'KeyC' || k === 'ControlLeft') IN.crouch = true; else if (k === 'KeyQ' || k === 'Digit1' || k === 'Digit2') IN.swap = true; else if (k === 'KeyG') IN.frag = true; else if (k === 'KeyV') IN.view = true; else if (k === 'KeyT' || k === 'KeyF') IN.tac = true; else if (k === 'Escape') openPause();
+      if (k === 'Space') IN.jump = true; else if (k === 'KeyR') IN.reload = true; else if (k === 'KeyC' || k === 'ControlLeft') IN.crouch = true; else if (k === 'KeyZ') IN.prone = true; else if (k === 'AltLeft' || k === 'KeyX') { IN.dodge = true; e.preventDefault(); } else if (k === 'KeyQ' || k === 'Digit1' || k === 'Digit2') IN.swap = true; else if (k === 'KeyG') IN.frag = true; else if (k === 'KeyV') IN.view = true; else if (k === 'KeyT' || k === 'KeyF') IN.tac = true; else if (k === 'Escape') openPause();
       if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(k)) e.preventDefault(); this.kbMove(keys);
     };
     addEventListener('keydown', kd); addEventListener('keyup', (e) => { keys[e.code] = false; this.kbMove(keys); });
@@ -1633,7 +1821,7 @@ class HUD {
     document.addEventListener('pointerlockchange', () => { if (G.state === 'play' && !document.pointerLockElement && !TOUCH) openPause(); });
   }
   kbMove(k) { IN.mz = (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0); IN.mx = (k.KeyD || k.ArrowRight ? 1 : 0) - (k.KeyA || k.ArrowLeft ? 1 : 0); IN.sprint = !!(k.ShiftLeft || k.ShiftRight); IN.stickMag = 0; }
-  resetInput() { IN.mx = IN.mz = IN.dx = IN.dy = 0; IN.fire = IN.ads = IN.sprint = IN.jump = IN.crouch = IN.reload = IN.swap = IN.frag = IN.tac = false; IN.stickMag = 0; this.stick.id = null; this.look.id = null; this.el.stick.classList.remove('on'); this.adsReset && this.adsReset(); }
+  resetInput() { IN.mx = IN.mz = IN.dx = IN.dy = 0; IN.fire = IN.ads = IN.sprint = IN.jump = IN.crouch = IN.prone = IN.dodge = IN.reload = IN.swap = IN.frag = IN.tac = false; IN.stickMag = 0; this.stick.id = null; this.look.id = null; this.el.stick.classList.remove('on'); this.adsReset && this.adsReset(); }
   /* -------------------------------- frame --------------------------------- */
   update(dt) {
     const m = G.match, P = G.player, E = this.el; if (!m) return;
@@ -1674,7 +1862,6 @@ class HUD {
 }
 /* ================================== LOBBY ================================= */
 const LOB = { scene: null, cam: null, avatar: null, gunObj: null, show: null, spin: 0, drag: null, tab: 'play', loading: false, cache: {} };
-const AVATARS = { mannequin: { name: 'Mannequin', note: 'Standard issue' }, soldier: { name: 'Soldier', note: 'Your Soldier.glb', needs: 'soldier' }, hero: { name: 'Hero', note: 'Safety-first' , url: './assets/avatars/hero.glb' }, cop: { name: 'Undercover', note: '12 MB · downloads on first use', url: './assets/avatars/cop.glb' } };
 function initLobby() {
   const s = LOB.scene = new THREE.Scene(); s.background = new THREE.Color(0x0b0f13); s.fog = new THREE.FogExp2(0x0b0f13, 0.045);
   LOB.cam = new THREE.PerspectiveCamera(36, innerWidth / innerHeight, 0.1, 60);
@@ -1695,20 +1882,30 @@ function initLobby() {
   LOB.root = new THREE.Group(); LOB.root.position.set(-0.6, 0.14, 0); s.add(LOB.root);
   LOB.show = new THREE.Group(); LOB.show.position.set(1.15, 1.35, 0.3); s.add(LOB.show);
   const cv_ = document.getElementById('gl'); cv_.addEventListener('pointerdown', (e) => { if (G.state === 'lobby') LOB.drag = { x: e.clientX, id: e.pointerId }; }); addEventListener('pointermove', (e) => { if (LOB.drag && e.pointerId === LOB.drag.id) { LOB.spin += (e.clientX - LOB.drag.x) * 0.012; LOB.drag.x = e.clientX; } }); addEventListener('pointerup', () => { LOB.drag = null; });
-  lobbyResize(); setLobbyAvatar(G.profile.avatar || 'mannequin'); setLobbyGun();
+  lobbyResize(); setLobbyAvatar();
 }
 function lobbyResize() { if (!LOB.cam) return; const a = innerWidth / innerHeight; LOB.cam.aspect = a; LOB.cam.fov = a < 1.2 ? 52 : 36; LOB.cam.position.set(a < 1.2 ? 0.2 : 0.9, 1.45, a < 1.2 ? 5.6 : 4.3); LOB.cam.lookAt(0.2, 1.05, 0); LOB.cam.updateProjectionMatrix(); }
-async function loadAvatarGLB(kind) {
-  if (LOB.cache[kind]) return LOB.cache[kind]; const a = AVATARS[kind]; let g = null;
-  if (kind === 'mannequin') g = G.assets.mannequin; else if (kind === 'soldier') g = G.assets.soldier; else g = await loadGLB(a.url); LOB.cache[kind] = g; return g;
-}
-async function setLobbyAvatar(kind) {
-  if (LOB.loading) return; LOB.loading = true; const tag = document.getElementById('av-status'); if (tag) tag.textContent = 'Loading…';
-  const g = await loadAvatarGLB(kind) || G.assets.mannequin; LOB.loading = false; if (tag) tag.textContent = '';
+function setLobbyAvatar() {
   if (LOB.avatar) { LOB.root.remove(LOB.avatar.root); LOB.avatar = null; }
-  const rig = makeRigFor(g, kind, 1.78); driveRig(rig, 0); const hand = rig.handBone('r');
-  const av = { root: rig.root, rig, hand, update: (dt) => rig.update(dt) };
+  const rig = new Puppet(lookOf(G.profile.look), { height: 1.78 }); const I = rig.inp; I.sp = 0; I.fw = 0; I.rt = 0; rig.update(0.016);
+  const av = { root: rig.root, rig, hand: rig.handBone('r'), update: (dt) => { rig.update(dt); } };
   LOB.root.add(av.root); LOB.avatar = av; setLobbyGun();
+}
+const LOOK_SW = { skin: SKINS, hairC: HAIRS, shirt: SHIRTS, pants: PANTSC, hatC: SHIRTS, vestC: ['#3a4048', '#4a4f3c', '#5b4a37', '#222831', '#6d6a60', '#7a2f2f'] };
+const LOOK_OPT = { hair: HAIR_STYLES, hat: HAT_STYLES, face: FACE_GEAR, shirtStyle: SHIRT_STYLES };
+const LOOK_LBL = { skin: 'Skin tone', hair: 'Hair style', hairC: 'Hair colour', hat: 'Headwear', hatC: 'Headwear colour', face: 'Face gear', shirtStyle: 'Top', shirt: 'Shirt colour', pants: 'Trousers', vestC: 'Vest colour' };
+const LOOK_PRESETS = [
+  { n: 'Recon', l: { skin: '#e5b48a', hair: 'short', hairC: '#3a2416', hat: 'cap', hatC: '#4a4f3c', face: 'none', shirtStyle: 'jacket', shirt: '#5f7a3c', pants: '#4a4f3c', vest: true, pack: true } },
+  { n: 'Street', l: { skin: '#7b4a2d', hair: 'afro', hairC: '#15110e', hat: 'none', face: 'shades', shirtStyle: 'hoodie', shirt: '#b8443a', pants: '#1c1c1f', vest: false, pack: false } },
+  { n: 'Ghost', l: { skin: '#f3d2b3', hair: 'none', hat: 'hood', hatC: '#222831', face: 'skull', shirtStyle: 'hoodie', shirt: '#222831', pants: '#1c1c1f', vest: true, vestC: '#222831', pack: false } },
+  { n: 'Ace', l: { skin: '#a56b45', hair: 'mohawk', hairC: '#2b5fa8', hat: 'none', face: 'goggles', shirtStyle: 'tee', shirt: '#2a8f87', pants: '#3a4a66', vest: false, pack: true } },
+  { n: 'Medic', l: { skin: '#c98f66', hair: 'bun', hairC: '#6b4a2b', hat: 'headset', face: 'none', shirtStyle: 'tee', shirt: '#d8d3c4', pants: '#5b4a37', vest: true, vestC: '#6d6a60', pack: true } },
+];
+function lookPane(p) {
+  const L = lookOf(p.look); const sw = (k) => '<h3>' + LOOK_LBL[k] + '</h3><div class="swatches">' + LOOK_SW[k].map((c) => `<button class="sw ${L[k] === c ? 'sel' : ''}" data-look="${k}|${c}" style="background:${c}"></button>`).join('') + '</div>';
+  const op = (k) => '<h3>' + LOOK_LBL[k] + '</h3><div class="seg wrapseg">' + LOOK_OPT[k].map((c) => `<button class="${L[k] === c ? 'sel' : ''}" data-look="${k}|${c}">${c}</button>`).join('') + '</div>';
+  const tg = (k, n) => `<button class="${L[k] ? 'sel' : ''}" data-look="${k}|${L[k] ? '' : '1'}" data-tog="1">${n}</button>`;
+  return '<h3>Presets</h3><div class="seg wrapseg">' + LOOK_PRESETS.map((q, i) => `<button data-preset="${i}">${q.n}</button>`).join('') + '<button data-rand="1">Random</button></div>' + sw('skin') + op('hair') + sw('hairC') + op('hat') + sw('hatC') + op('face') + op('shirtStyle') + sw('shirt') + sw('pants') + '<h3>Gear</h3><div class="seg wrapseg">' + tg('vest', 'Tac vest') + tg('pack', 'Backpack') + '</div>' + sw('vestC');
 }
 function setLobbyGun() {
   if (LOB.gunObj) { LOB.scene.remove(LOB.gunObj); LOB.gunObj = null; } if (!GUN_TMPL[G.profile.primary]) return; LOB.gunObj = makeGun(G.profile.primary); LOB.scene.add(LOB.gunObj);
@@ -1736,7 +1933,7 @@ function renderLobbyPane() {
   } else if (t === 'perks') {
     h += `<h3>Perks <small>${p.perks.length}/3</small></h3><div class="grid2">` + Object.entries(PERKS).map(([id, k]) => `<button class="pc ${p.perks.includes(id) ? 'sel' : ''}" data-perk="${id}"><svg class="ic"><use href="#${k.icon}"/></svg><b>${k.name}</b><span>${k.desc}</span></button>`).join('') + `</div><h3>Equipment <small>${p.equip.length}/2</small></h3><div class="grid2">` + Object.entries(EQUIP).map(([id, k]) => `<button class="pc ${p.equip.includes(id) ? 'sel' : ''}" data-equip="${id}"><svg class="ic"><use href="#${k.icon}"/></svg><b>${k.name}</b><span>${k.desc}</span></button>`).join('') + '</div>';
   } else if (t === 'operator') {
-    h += '<h3>Callsign</h3><input id="nm" maxlength="14" value="' + p.name.replace(/"/g, '') + '" />' + '<h3>Operator <small id="av-status"></small></h3><div class="grid2">' + Object.entries(AVATARS).filter(([id, a]) => !a.needs || G.assets[a.needs]).map(([id, a]) => `<button class="mc ${(p.avatar || 'mannequin') === id ? 'sel' : ''}" data-av="${id}"><b>${a.name}</b><span>${a.note}</span></button>`).join('') + '</div><h3>Camo</h3><div class="swatches">' + CAMOS.map((c, i) => `<button class="sw ${p.camo === i ? 'sel' : ''}" data-camo="${i}" style="background:#${c.c.toString(16).padStart(6, '0')}" title="${c.name}"></button>`).join('') + '</div>';
+    h += '<h3>Callsign</h3><input id="nm" maxlength="14" value="' + p.name.replace(/"/g, '') + '" />' + lookPane(p);
   }
   pane.innerHTML = h; $$('.tab').forEach((b) => b.classList.toggle('sel', b.dataset.tab === t));
   const lv = levelOf(p.xp), a = xpForLevel(lv), b = xpForLevel(lv + 1); document.getElementById('lv').textContent = lv; document.getElementById('xpfill').style.width = ((p.xp - a) / (b - a) * 100).toFixed(0) + '%'; document.getElementById('pname').textContent = p.name;
@@ -1749,8 +1946,9 @@ function bindLobby() {
     else if (b.dataset.w) { const id = b.dataset.w; if (SLOT_PRIMARY.includes(id)) p.primary = id; else p.secondary = id; setLobbyGun(); }
     else if (b.dataset.perk) { const i = p.perks.indexOf(b.dataset.perk); if (i >= 0) p.perks.splice(i, 1); else if (p.perks.length < 3) p.perks.push(b.dataset.perk); else { p.perks.shift(); p.perks.push(b.dataset.perk); } }
     else if (b.dataset.equip) { const i = p.equip.indexOf(b.dataset.equip); if (i >= 0) p.equip.splice(i, 1); else { if (p.equip.length >= 2) p.equip.shift(); p.equip.push(b.dataset.equip); } }
-    else if (b.dataset.av) { p.avatar = b.dataset.av; setLobbyAvatar(p.avatar); }
-    else if (b.dataset.camo) { p.camo = +b.dataset.camo; setLobbyAvatar(p.avatar || 'mannequin'); }
+    else if (b.dataset.look) { const [k, v] = b.dataset.look.split('|'); p.look = lookOf(p.look); p.look[k] = b.dataset.tog ? !!v : v; setLobbyAvatar(); }
+    else if (b.dataset.preset) { p.look = Object.assign(lookOf(p.look), LOOK_PRESETS[+b.dataset.preset].l); setLobbyAvatar(); }
+    else if (b.dataset.rand) { const r = (a) => a[(Math.random() * a.length) | 0]; p.look = Object.assign(lookOf(p.look), { skin: r(SKINS), hair: r(HAIR_STYLES), hairC: r(HAIRS), hat: r(HAT_STYLES), hatC: r(SHIRTS), face: r(FACE_GEAR), shirtStyle: r(SHIRT_STYLES), shirt: r(SHIRTS), pants: r(PANTSC), vest: Math.random() < 0.6, pack: Math.random() < 0.4 }); setLobbyAvatar(); }
     saveProfile(); renderLobbyPane();
   });
   document.getElementById('pane').addEventListener('input', (e) => { if (e.target.id === 'nm') { G.profile.name = e.target.value.trim().slice(0, 14) || 'Operator'; saveProfile(); document.getElementById('pname').textContent = G.profile.name; } });

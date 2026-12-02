@@ -139,3 +139,8 @@ body:not(.touch) #hud>.act{pointer-events:none}
 .ibtn.top.view{right:calc(60px*var(--u) + 12px + var(--sr))}
 
 #ver{position:fixed;left:calc(8px + var(--sl,0px));bottom:calc(4px + var(--sb,0px));font:600 10px/1 system-ui,sans-serif;color:rgba(236,234,226,.45);z-index:2;pointer-events:none}body.playing #ver{display:none}
+
+.prone{width:calc(50px*var(--u));height:calc(50px*var(--u));right:calc(30px*var(--u) + var(--sr));bottom:calc(246px*var(--u) + var(--sb))}
+.dodge{width:calc(50px*var(--u));height:calc(50px*var(--u));right:calc(232px*var(--u) + var(--sr));bottom:calc(156px*var(--u) + var(--sb))}
+.act .lbl{font-size:9px;letter-spacing:.04em;font-weight:800}
+.wrapseg{flex-wrap:wrap;gap:6px}.wrapseg button{flex:0 0 auto;text-transform:capitalize}
