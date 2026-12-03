@@ -51,3 +51,10 @@ v1.3: custom characters + moves
 - Guns are the same GLBs but smaller on characters.
 - New moves: sprint-slide, PRONE (Z / button), DODGE ROLL (Alt or X / button, 1.5s cooldown, brief invulnerability), dolphin dive (sprint then prone), jump/land, mantle, throw, reload, hit-flinch, 4 death animations.
 - 11 enemy types: Rifleman, Rusher, Heavy, Marksman, Riot (shield), Phantom, Medic (heals), Juggernaut (boss), Scout, Commando, Bandit. They slide, roll, hop, crouch and go prone.
+
+v1.4: cars, realistic soldiers, new places
+- DRIVABLE CARS (the two Turbo Rush cars) are parked around the streets and the desert yard. Walk up and press E (or the ENTER button) to get in/out.
+  Drive: stick or WASD. Fire button = NITRO. Jump/Crouch = handbrake (drift). Mouse/right-stick looks around the chase camera. You can run enemies over.
+  Parked cars also work as cover. You take half damage while inside. They are shown on the minimap (yellow; green when you are driving).
+- Soldiers rebuilt with tactical detail: ACH/tactical helmets with NVG mount, boonie, balaclava, gas mask, gaiter, skull mask, radio headset, plate carrier with mag pouches/radio/MOLLE, knee pads, cargo pockets, tall boots, gloves with fingers, beards, and camo (desert/woodland/urban/snow/night). Customise everything in the Operator tab (6 presets + Random).
+- Map grew from 232 m to 312 m: a desert yard rings the city with a refinery tower (climbable scaffold decks + gantry ramp), geodesic dome, water tower, armoured vehicle park, smokestacks and boiler house, hazard bunker, container fort with catwalk bridge, guard towers, dunes and dry brush. The ground is now sand coloured.

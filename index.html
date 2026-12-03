@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" href="./icons/icon-192.png"><link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-<link rel="stylesheet" href="./style.css?v=1.3.0">
+<link rel="stylesheet" href="./style.css?v=1.4.0">
 <script type="importmap">
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
 </script>
@@ -71,6 +71,7 @@
   <button id="b-ads" class="act ads"><svg class="ic"><use href="#i-scope"/></svg></button>
   <button id="b-jump" class="act jump"><svg class="ic"><use href="#i-jump"/></svg></button>
   <button id="b-crouch" class="act crouch"><svg class="ic"><use href="#i-crouch"/></svg></button>
+  <button id="b-car" class="act car"><b class="lbl">ENTER</b></button>
   <button id="b-prone" class="act prone"><b class="lbl">PRONE</b></button>
   <button id="b-dodge" class="act dodge"><b class="lbl">DODGE</b></button>
   <button id="b-reload" class="act reload"><svg class="ic"><use href="#i-reload"/></svg></button>
@@ -79,6 +80,8 @@
   <button id="b-tac" class="act eq e2"><svg class="ic"><use href="#i-medkit"/></svg><em id="eq2n">2</em></button>
   <span id="eq1" class="hid"><svg><use href="#i-grenade"/></svg></span><span id="eq2" class="hid"><svg><use href="#i-medkit"/></svg></span>
   <span id="respawn" class="hid"></span>
+  <div id="veh-prompt"></div>
+  <div id="veh-hud"><b id="veh-spd">0</b><i>KM/H</i><span id="veh-name"></span><u><s id="veh-nit"></s></u></div>
 </div>
 
 <!-- ============ LOBBY ============ -->
@@ -98,6 +101,6 @@
 <div id="toast"></div>
 <div id="boot"><div class="bw"><h1>DEAD METRO</h1><small>CITY BATTLE</small><div class="bb"><i id="bootbar"></i></div><p id="bootmsg">Loading…</p></div></div>
 <div id="ver"></div>
-<script type="module" src="./app.js?v=1.3.0"></script>
+<script type="module" src="./app.js?v=1.4.0"></script>
 </body>
 </html>
