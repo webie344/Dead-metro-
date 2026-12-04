@@ -14,7 +14,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 const CFG = {
-  VERSION: '1.4.0',
+  VERSION: '1.5.0',
   GUN_DIR: './assets/guns/', SHIP_DIR: './assets/ships/',
   HALF: 156,                 // playable area is 312 x 312 m (232 m dense city + 40 m desert yard all round)
   EYE: 1.64, EYE_CROUCH: 1.0, EYE_SLIDE: 0.8, HEIGHT: 1.8, RADIUS: 0.36, STEP: 0.56,
@@ -50,7 +50,7 @@ const G = {
 const DEFAULT_PROFILE = {
   name: 'Operator', xp: 0, kills: 0, deaths: 0, matches: 0, wins: 0,
   primary: 'ar1', secondary: 'pistol', perks: ['juggernaut', 'quickfix', 'scavenger'], equip: ['frag', 'medkit'],
-  camo: 0, mode: 'tdm', diff: 1,
+  camo: 0, mode: 'tdm', diff: 1, story: { done: [], best: {} }, storySel: 1,
   look: null,
 };
 const DEFAULT_SETTINGS = { quality: 'high', sens: 1, fov: 78, brightness: 1.05, volume: 0.9, haptics: true, invertY: false, autoFire: false, showFps: false };
@@ -97,12 +97,15 @@ const EQUIP = {
 const MODES = {
   tdm: { name: 'Team Deathmatch', desc: '6 v 6 across the ruined city. First team to 40.', limit: 40, time: 600, teams: true },
   ffa: { name: 'Free For All',    desc: 'Every bot for themselves. First to 25.',           limit: 25, time: 600, teams: false },
+  story: { name: 'Story Mode', desc: '', limit: 1e9, time: 99999, teams: true, hidden: true, story: true },
 };
 const DIFFS = [
   { name: 'Recruit', aim: 0.45, react: 0.85, dmg: 0.45, sight: 55 },
   { name: 'Regular', aim: 0.62, react: 0.55, dmg: 0.62, sight: 70 },
   { name: 'Veteran', aim: 0.80, react: 0.35, dmg: 0.80, sight: 85 },
   { name: 'Nightmare', aim: 0.95, react: 0.2, dmg: 1.0, sight: 100 },
+  { name: 'Elite', aim: 0.97, react: 0.16, dmg: 1.12, sight: 110, hidden: true },
+  { name: 'Mythic', aim: 0.99, react: 0.12, dmg: 1.25, sight: 120, hidden: true },
 ];
 const CAMOS = [
   { name: 'Slate', c: 0x7d8a96 }, { name: 'Olive', c: 0x6f7d4a }, { name: 'Desert', c: 0xb59a6a },
@@ -1223,6 +1226,449 @@ function yardClutter() {   // fill the desert yard so it is not empty: fuel drum
 function buildDesertSet() {
   DS.used = []; refineryTower(); geoDome(); armorPark(); containerFort(); hazardBunker(); smokestacks(); waterTower(); guardTowers(); dunes(); yardClutter();
 }
+/* ============================ STORY MAP KIT =============================== */
+const MISSIONS = [];
+const TIER_W = [
+  null,
+  { grunt: 6, rusher: 1, heavy: 1.2, marksman: 0.8, riot: 0.6, medic: 0.5, scout: 1, commando: 0.3 },
+  { grunt: 4.5, rusher: 1.5, heavy: 1.6, marksman: 1, riot: 1, phantom: 0.6, medic: 0.6, scout: 1, commando: 0.8 },
+  { grunt: 3.5, rusher: 1.5, heavy: 2, marksman: 1.2, riot: 1.4, phantom: 1, medic: 0.6, commando: 1.4, scout: 0.8 },
+  { grunt: 2.5, rusher: 1.2, heavy: 2.4, marksman: 1.4, riot: 1.8, phantom: 1.6, medic: 0.8, commando: 2.2 },
+  { grunt: 1.5, rusher: 1, heavy: 2.6, marksman: 1.5, riot: 2.2, phantom: 2, medic: 1, commando: 3, juggernaut: 0.35 },
+];
+function armyPick(R, tier) { const w = TIER_W[tier] || TIER_W[1]; let tot = 0; for (const k in w) tot += w[k]; let r = R() * tot; for (const k in w) { r -= w[k]; if (r <= 0) return k; } return 'grunt'; }
+function newM(tier) { return { tier, R: mulberry32(1000 + tier * 31), troops: [], objs: [], cps: [], veh: [], spawn: null, respawn: null, navSeeds: [], hostages: [], labels: [] }; }
+const mGround = (c) => emitQuad('ground', -320, -320, 320, 320, -0.03, (x, z) => [x / 7, z / 7], c || [0.84, 0.72, 0.52]);
+const mPad = (x0, z0, x1, z1, mat, c, y = 0.012) => emitQuad(mat || 'asphalt', x0, z0, x1, z1, y, (x, z) => [x / 5, z / 5], c || [1, 1, 1]);
+function mWall(x0, z0, x1, z1, gaps, o = {}) { const h = o.h ?? 3, ops = (gaps || []).map((g) => ({ a: g.t - g.w / 2, b: g.t + g.w / 2, sill: 0, top: g.top ?? h })); wallRun(o.mat || 'concrete', x0, z0, x1, z1, 0, h, o.th ?? 0.4, ops, { c: o.c ?? 0xb5ae9e }); }
+function mFence(x0, z0, x1, z1, g = {}, o = {}) { mWall(x0, z0, x1, z0, g.n, o); mWall(x0, z1, x1, z1, g.s, o); mWall(x0, z0, x0, z1, g.w, o); mWall(x1, z0, x1, z1, g.e, o); }
+function mShuffle(a, R) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+/* room-grid building. returns {rooms, x0,z0,x1,z1,h,roofTop} */
+function mBuilding(x0, z0, x1, z1, o = {}) {
+  const h = o.h ?? 4.2, th = o.th ?? 0.35, xs = o.xs || Array.from({ length: (o.cols ?? 3) + 1 }, (_, i) => x0 + (x1 - x0) * i / (o.cols ?? 3)), zs = o.zs || Array.from({ length: (o.rows ?? 2) + 1 }, (_, i) => z0 + (z1 - z0) * i / (o.rows ?? 2));
+  const cols = xs.length - 1, rows = zs.length - 1, R = mulberry32(o.seed ?? 7), mat = o.mat || 'plaster', c = o.c ?? 0xc9c0ae, ic = o.ic ?? 0xd9d2c3, roofTop = h + 0.45, DW = 3.0;
+  const sides = { n: [x0, z0, x1, z0, xs], s: [x0, z1, x1, z1, xs], w: [x0, z0, x0, z1, zs], e: [x1, z0, x1, z1, zs] };
+  for (const d of (o.ext || [])) { const cuts = d.s === 'n' || d.s === 's' ? xs : zs, base = d.s === 'n' || d.s === 's' ? x0 : z0; for (const q of cuts) { const dd = base + d.t - q; if (Math.abs(dd) < 2.8) { d.t += (dd >= 0 ? 1 : -1) * (2.8 - Math.abs(dd)); } } }
+  for (const k of 'nswe') {
+    const [ax, az, bx, bz, cuts] = sides[k], L = Math.hypot(bx - ax, bz - az), base = k === 'n' || k === 's' ? ax : az, ops = [];
+    for (const d of (o.ext || []).filter((d) => d.s === k)) ops.push({ a: d.t - (d.w || 3.2) / 2, b: d.t + (d.w || 3.2) / 2, sill: 0, top: Math.min(3.0, h - 0.4) });
+    if (o.win !== false) for (let t = 4; t < L - 3; t += o.winGap ?? 6.5) { if (ops.some((p) => t + 1.4 > p.a && t - 1.4 < p.b)) continue; if (cuts.some((q) => Math.abs(q - base - t) < 1.6)) continue; if (R() < 0.12) continue; ops.push({ a: t - 1.0, b: t + 1.0, sill: 1.1, top: 2.5 }); }
+    wallRun(mat, ax, az, bx, bz, 0, h, th, ops, { c });
+  }
+  const rooms = []; for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) rooms.push({ i, j, x0: xs[i] + th / 2, x1: xs[i + 1] - th / 2, z0: zs[j] + th / 2, z1: zs[j + 1] - th / 2, cx: (xs[i] + xs[i + 1]) / 2, cz: (zs[j] + zs[j + 1]) / 2, name: (o.names || [])[j * cols + i] || '', doors: [], kind: (o.kinds || [])[j * cols + i] || '' });
+  const edges = []; for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) { const a = j * cols + i; if (i < cols - 1) edges.push({ a, b: a + 1, v: true, pos: xs[i + 1], from: zs[j], to: zs[j + 1] }); if (j < rows - 1) edges.push({ a, b: a + cols, v: false, pos: zs[j + 1], from: xs[i], to: xs[i + 1] }); }
+  const par = rooms.map((_, i) => i), find = (a) => par[a] === a ? a : (par[a] = find(par[a])), must = (o.must || []).map(([a, b]) => a + '-' + b);
+  mShuffle(edges, R); edges.sort((p, q) => (must.includes(q.a + '-' + q.b) ? 1 : 0) - (must.includes(p.a + '-' + p.b) ? 1 : 0));
+  for (const e of edges) {
+    const fa = find(e.a), fb = find(e.b), isMust = must.includes(e.a + '-' + e.b); let open = isMust || fa !== fb || R() < (o.extraDoors ?? 0.3); if (fa !== fb) par[fa] = fb;
+    if (o.closed && o.closed.includes(e.a + '-' + e.b) && fa === fb) open = false;
+    const ops = []; if (open) { const len = e.to - e.from, t = len / 2 + (R() - 0.5) * Math.max(0, len - 6.5) * 0.7; ops.push({ a: t - DW / 2, b: t + DW / 2, sill: 0, top: 2.8 }); const dx = e.v ? e.pos : e.from + t, dz = e.v ? e.from + t : e.pos; rooms[e.a].doors.push({ x: dx, z: dz }); rooms[e.b].doors.push({ x: dx, z: dz }); }
+    if (e.v) wallRun(mat, e.pos, e.from, e.pos, e.to, 0, h, th, ops, { c: ic }); else wallRun(mat, e.from, e.pos, e.to, e.pos, 0, h, th, ops, { c: ic });
+  }
+  for (const d of (o.ext || [])) { const dx = d.s === 'w' ? x0 : d.s === 'e' ? x1 : x0 + d.t, dz = d.s === 'n' ? z0 : d.s === 's' ? z1 : z0 + d.t; for (const r of rooms) if (dx >= r.x0 - 0.6 && dx <= r.x1 + 0.6 && dz >= r.z0 - 0.6 && dz <= r.z1 + 0.6) r.doors.push({ x: dx, z: dz }); }
+  box('tile', (x0 + x1) / 2, 0, (z0 + z1) / 2, x1 - x0, 0.03, z1 - z0, { c: o.floor ?? 0x9a968c, col: false });
+  if (o.roof !== false) {
+    const holes = (o.holes || []).slice(); slab('concrete', x0 - th / 2, z0 - th / 2, x1 + th / 2, z1 + th / 2, roofTop, 0.45, holes, { c: 0x8c8a86 });
+    if (o.parapet !== false) { for (const [ax, az, bx, bz] of [[x0, z0, x1, z0], [x0, z1, x1, z1], [x0, z0, x0, z1], [x1, z0, x1, z1]]) wallRun('concrete', ax, az, bx, bz, roofTop, 1.0, 0.3, [], { c: 0xa09c94 }); }
+  }
+  for (const r of rooms) if (r.name && o.signs !== false) signBoard(r.cx, 2.7, r.z0 + 0.04, Math.min(5, r.x1 - r.x0 - 1), 0.62, 0, r.name, { bg: '#1c242b', fg: '#e8c36a' });
+  return { rooms, x0, z0, x1, z1, h, roofTop, th };
+}
+function mRoofStairs(B, x, zStart, dir, w = 1.8) { const n = 10, run = 0.5; steps(zStart, x, 'z', dir, w, 0, B.roofTop, n, run); const zEnd = zStart + dir * n * run; return { x0: x - w / 2 - 0.1, x1: x + w / 2 + 0.1, z0: Math.min(zStart, zEnd) - 0.1 + (dir < 0 ? 0 : 0), z1: Math.max(zStart, zEnd) + 0.1 }; }
+function mRoofProps(B, R, holes, n = 8) {
+  for (let k = 0; k < n; k++) { const x = B.x0 + 4 + R() * (B.x1 - B.x0 - 8), z = B.z0 + 4 + R() * (B.z1 - B.z0 - 8); if (holes.some((h) => x > h.x0 - 3 && x < h.x1 + 3 && z > h.z0 - 3 && z < h.z1 + 3)) continue; const y = B.roofTop, t = k % 3;
+    if (t === 0) { box('metal', x, y, z, 2.6, 1.3, 1.7, { c: 0x9a9fa3 }); emitCyl('metal', x - 0.6, y + 1.3, z, 0.45, 0.2, { c: 0x6a6f73, seg: 10, col: false }); }
+    else if (t === 1) { box('props', x, y, z, 1.4, 1.1, 1.4, { c: 0x4d5a3a }); box('props', x + 1.8, y, z + 0.4, 1.1, 0.8, 1.1, { c: 0x4d5a3a }); }
+    else { emitCyl('metal', x, y, z, 0.12, 6.5, { c: 0x40454a, seg: 6 }); addCollider(x - 0.15, y, z - 0.15, x + 0.15, y + 6.5, z + 0.15); box('metal', x, y, z + 0.0, 1.6, 0.5, 1.6, { c: 0x555a5e }); } }
+}
+/* furnish a room along its walls, leaving the middle and the doors clear */
+function mFurnish(r, kind, R) {
+  const nearDoor = (x, z) => r.doors.some((d) => Math.hypot(d.x - x, d.z - z) < 2.8), W = r.x1 - r.x0, D = r.z1 - r.z0, ok = (x, z) => !nearDoor(x, z);
+  const along = (fn, step) => { for (let x = r.x0 + 1.4; x < r.x1 - 1.4; x += step) { if (ok(x, r.z0 + 0.8)) fn(x, r.z0 + 0.8, 0, 'n'); if (ok(x, r.z1 - 0.8)) fn(x, r.z1 - 0.8, Math.PI, 's'); } };
+  if (kind === 'bunks') along((x, z) => { box('wood', x, 0, z, 2.0, 0.5, 0.9, { c: 0x6b5a45 }); box('props', x, 0.5, z, 2.0, 0.12, 0.9, { c: 0x4d5a3a, col: false }); box('wood', x, 1.1, z, 2.0, 0.5, 0.9, { c: 0x6b5a45, col: false }); }, 3.4);
+  else if (kind === 'racks') { along((x, z, ry) => shelf(x, z, ry, 3.0), 3.6); if (W > 8 && D > 8) { for (let k = 0; k < 3; k++) crate(r.cx + (k - 1) * 2.4, r.cz + (R() - 0.5) * 2, 1.1, 0, R() * 3); } }
+  else if (kind === 'server') { for (let x = r.x0 + 2.5; x < r.x1 - 2; x += 3.2) for (const z of [r.z0 + 1.8, r.z1 - 1.8]) if (ok(x, z) && ok(x, z + (z < r.cz ? 1.5 : -1.5))) { box('metal', x, 0, z, 1.0, 2.2, 1.1, { c: 0x2a3036 }); box('props', x, 1.1, z + (z < r.cz ? 0.56 : -0.56), 0.7, 0.9, 0.04, { c: 0x2c9a5a, col: false }); } }
+  else if (kind === 'tables') { for (let z = r.z0 + 3.5; z < r.z1 - 3; z += 4) for (let x = r.x0 + 3.5; x < r.x1 - 3; x += 6) { if (r.doors.some((d) => Math.hypot(d.x - x, d.z - z) < 3.6)) continue; box('wood', x, 0, z, 3.2, 0.85, 1.1, { c: 0x7a6548 }); } }
+  else if (kind === 'consoles') { along((x, z, ry) => { box('metal', x, 0, z, 2.2, 1.0, 0.8, { c: 0x2b3640 }); box('props', x, 1.0, z + (ry ? -0.1 : 0.1), 1.8, 0.7, 0.08, { c: 0x2c7aa0, col: false }); }, 3.0); box('wood', r.cx, 0, r.cz, Math.min(6, W - 6), 0.9, 2.2, { c: 0x5a4a38 }); }
+  else if (kind === 'engine') { for (const z of [r.z0 + 4.6, r.z1 - 4.6]) for (let x = r.x0 + 6; x < r.x1 - 5; x += 10) { box('metal', x, 0, z, 6.0, 2.4, 2.8, { c: 0x4d6a58 }); emitCyl('metal', x - 1.5, 2.4, z, 0.5, 1.4, { c: 0x2e3338, seg: 10 }); emitCyl('metal', x + 1.2, 2.4, z, 0.38, 2.4, { c: 0x2e3338, seg: 8 }); box('hazard', x, 0, z + (z < r.cz ? 1.6 : -1.6), 6.2, 0.06, 0.4, { col: false }); emitCyl('metal', x + 3.8, 0, z, 0.9, 1.7, { c: 0x6e5d3a, seg: 12 }); addCollider(x + 2.9, 0, z - 0.9, x + 4.7, 1.7, z + 0.9); } }
+  else if (kind === 'med') along((x, z, ry) => { box('props', x, 0, z, 2.0, 0.6, 0.9, { c: 0xdadada }); box('props', x, 0.6, z, 1.9, 0.12, 0.8, { c: 0xe8e8e8, col: false }); }, 3.6);
+  else if (kind === 'lab') { for (let x = r.x0 + 3; x < r.x1 - 2; x += 5) { if (ok(x, r.cz)) box('metal', x, 0, r.cz, 3.0, 0.95, 1.0, { c: 0xb0b4b8 }); } along((x, z) => box('props', x, 0, z, 1.0, 1.9, 0.8, { c: 0x6a7a86 }), 4.5); }
+  else if (kind === 'gym') { for (let x = r.x0 + 3; x < r.x1 - 2; x += 4.2) { if (ok(x, r.z0 + 1.2)) { box('metal', x, 0, r.z0 + 1.2, 1.2, 0.5, 2.2, { c: 0x30363c }); } } }
+  else if (kind === 'cell') { box('metal', r.cx, 0, r.z0 + 0.7, 2.0, 0.45, 0.9, { c: 0x58585c }); }
+  else if (kind === 'crates') along((x, z) => { crate(x, z, 1.3, 0, R() * 3); if (R() < 0.5) crate(x, z, 0.9, 1.3, R() * 3); }, 3.6);
+  else if (kind === 'office') { along((x, z) => box('wood', x, 0, z, 1.6, 0.8, 0.8, { c: 0x6a5642 }), 4.2); }
+}
+function mFurnishAll(B, R) { for (const r of B.rooms) if (r.kind) mFurnish(r, r.kind, R); }
+/* troops */
+function mTroop(M, x, z, arch, tag, r = 3, extra) { M.troops.push({ x, z, arch, tag: tag || 'troop', post: { x, z, r }, ...extra }); }
+function mTroopsIn(M, room, n, o = {}) {
+  const R = M.R; let placed = 0; for (let k = 0; k < n * 25 && placed < n; k++) {
+    const x = room.x0 + 1.4 + R() * (room.x1 - room.x0 - 2.8), z = room.z0 + 1.4 + R() * (room.z1 - room.z0 - 2.8); if (!freeSpot(x, z, 0.9)) continue; if (room.doors.some((d) => Math.hypot(d.x - x, d.z - z) < 2.2)) continue;
+    if (M.troops.some((t) => Math.hypot(t.x - x, t.z - z) < 2.0)) continue; const arch = o.archs ? o.archs[placed % o.archs.length] : armyPick(R, o.tier || M.tier); mTroop(M, x, z, arch, o.tag, Math.min(5, (room.x1 - room.x0) / 4, (room.z1 - room.z0) / 3), o.extra); placed++;
+  } return placed;
+}
+function mTroopsArea(M, x0, z0, x1, z1, n, o = {}) {
+  const R = M.R; let placed = 0; for (let k = 0; k < n * 40 && placed < n; k++) { const x = x0 + R() * (x1 - x0), z = z0 + R() * (z1 - z0); if (!freeSpot(x, z, 1.0)) continue; if (M.troops.some((t) => Math.hypot(t.x - x, t.z - z) < 3.0)) continue; mTroop(M, x, z, o.archs ? o.archs[placed % o.archs.length] : armyPick(R, o.tier || M.tier), o.tag, o.r ?? 6, o.extra); placed++; } return placed;
+}
+/* props for the yards */
+function mTank(x, z, r, h, c) { emitCyl('metal', x, 0, z, r, h, { c: c ?? 0xb8b4aa, seg: 22 }); emitCyl('metal', x, h, z, r * 0.98, 0.35, { c: 0x8a8780, seg: 22, r2: r * 0.7 }); addCollider(x - r * 0.92, 0, z - r * 0.92, x + r * 0.92, h + 0.3, z + r * 0.92); emitCyl('hazard', x, 0, z, r + 0.05, 0.5, { seg: 22, col: false }); }
+function mTower(x, z, h = 8) { for (const [a, b] of [[-1.4, -1.4], [1.4, -1.4], [-1.4, 1.4], [1.4, 1.4]]) box('metal', x + a, 0, z + b, 0.3, h, 0.3, { c: 0x5a5e52 }); box('wood', x, h, z, 4.2, 0.3, 4.2, { c: 0x6a6048 }); box('plaster', x, h + 0.3, z, 4.0, 1.0, 0.25, { c: 0x7a7058, col: false }); box('metal', x, h + 2.3, z, 4.6, 0.25, 4.6, { c: 0x4a4e44 }); steps(z + 2.1, x + 2.6, 'z', -1, 1.4, 0, h + 0.3, Math.ceil((h + 0.3) / 0.45), 0.5, 'metal', 0x5a5e52); }
+function mHut(x, z, w = 4, d = 3) { box('plaster', x, 0, z, w, 2.6, d, { c: 0xb8ae96 }); box('concrete', x, 2.6, z, w + 0.4, 0.2, d + 0.4, { c: 0x77736a }); }
+function mBunker(x, z, ry = 0) { box('concrete', x, 0, z, 6, 1.5, 0.8, { ry, c: 0xaaa497 }); sandbags(x, z + 0.9, 6, ry, 1.1); }
+function mLights(x0, z0, x1, z1, step) { for (let x = x0; x <= x1; x += step) for (let z = z0; z <= z1; z += step) lamp(x, z, 0); }
+function mDunes(R, half, n = 26) { for (let k = 0; k < n; k++) { const a = R() * 6.283, d = half + 14 + R() * 70, x = Math.cos(a) * d, z = Math.sin(a) * d, r = 14 + R() * 26; emitCyl('ground', x, -2, z, r, 4 + R() * 5, { c: colHex(0xd2b787), seg: 10, r2: r * 0.15, col: false }); } }
+function mPlaceSpawn(M, x, y, z, yaw, chute) { M.spawn = { x, y, z, yaw, chute: !!chute }; }
+
+/* after the nav grid exists: snap every point of interest onto walkable ground, drop what cannot be reached */
+function mFinalize(M) {
+  const snap = (p) => { if (navFree(p.x, p.z)) return true; const c = navNearest(p.x, p.z); if (!NAV.reach[c]) return false; const q = navPos(c, {}); if (Math.hypot(q.x - p.x, q.z - p.z) > 5.5) return false; p.x = q.x; p.z = q.z; return true; };
+  M.dropped = 0; M.troops = M.troops.filter((t) => { if (!snap(t)) { M.dropped++; return false; } t.post = { x: t.x, z: t.z, r: t.post ? t.post.r : 3 }; return true; });
+  M.cps = M.cps.filter((c) => snap(c)); M.veh = M.veh.filter((v) => snap(v)); snap(M.respawn); if (!M.spawn.chute) snap(M.spawn);
+  for (const o of M.objs) { if (o.sites) for (const s of o.sites) if (!snap(s)) M.dropped += 1000; if (o.t === 'zone') snap(o.at); if (o.onStart) for (const w of o.onStart) w.at = w.at.filter((a) => snap(a)); if (o.onDone) for (const w of o.onDone) w.at = w.at.filter((a) => snap(a)); }
+  for (const h of M.hostages) snap(h);
+  return M;
+}
+/* ============================ STORY MISSIONS 1-5 ============================ */
+const OBJ = {
+  kill: (n, label, tag) => ({ t: 'kill', n, tag, label }),
+  use: (sites, hold, label, act, o = {}) => ({ t: 'use', act, sites, hold, label, ...o }),
+  zone: (x, z, r, label, o = {}) => ({ t: 'zone', at: { x, z, y: o.y }, r, label, ...o }),
+};
+const wave = (n, tier, at, o = {}) => ({ n, tier, at, hunt: true, tag: 'wave', ...o });
+
+/* ---- 1. BLACK ROOF : military base ---- */
+MISSIONS.push({
+  id: 1, name: 'BLACK ROOF', sub: 'Operation Dead Drop', diff: 2, lives: 4, half: 125, time: 1500, tier: 1, tags: ['Parachute drop', 'Bomb', '30 troops'],
+  desc: 'Jump from the aircraft onto the roof of a fortified military base. Clear the 30 troops garrisoned in every department, plant the bomb in the engine room and get out through the gate before it blows.',
+  look: { dim: 1, fogD: 0.0075 },
+  build() {
+    const M = newM(1), R = M.R; mGround([0.83, 0.71, 0.5]); const h = 4.2;
+    const xs = [-60, -42, -24, 24, 42, 60], zs = [-34, -12, 12, 34];
+    const names = ['BARRACKS A', 'ARMORY', 'ENGINE ROOM', 'COMMS', 'BRIEFING', 'MESS HALL', 'GYMNASIUM', 'OPERATIONS HALL', 'MEDICAL BAY', 'LABORATORY', 'BARRACKS B', 'SUPPLY DEPOT', 'COMMAND CENTRE', 'SERVER ROOM', 'GARAGE'];
+    const kinds = ['bunks', 'racks', 'engine', 'consoles', '', 'tables', 'gym', 'consoles', 'med', 'lab', '', 'crates', 'consoles', 'server', 'crates'];
+    const stA = { x: -58.2, zs: 32.9, dir: -1 }, stB = { x: 58.2, zs: -32.9, dir: 1 }, holes = [];
+    holes.push({ x0: stA.x - 1.0, x1: stA.x + 1.0, z0: 27.6, z1: 33.5 }, { x0: stB.x - 1.0, x1: stB.x + 1.0, z0: -33.5, z1: -27.6 });
+    const B = mBuilding(-60, -34, 60, 34, { h, xs, zs, names, kinds, seed: 11, holes, must: [[2, 7], [7, 12], [10, 11], [4, 9]], extraDoors: 0.45, ext: [{ s: 's', t: 60, w: 3.6 }, { s: 'w', t: 45, w: 3.2 }, { s: 'e', t: 45, w: 3.2 }] });
+    steps(stA.zs, stA.x, 'z', -1, 1.8, 0, B.roofTop, 10, 0.5); steps(stB.zs, stB.x, 'z', 1, 1.8, 0, B.roofTop, 10, 0.5);
+    mFurnishAll(B, R); mRoofProps(B, R, holes, 9); box('hazard', 0, B.roofTop, 6, 12, 0.05, 12, { col: false, c: 0xd9d06a });
+    for (const k of [10, 4]) { const r = B.rooms[k]; crate(r.cx, r.cz, 1.2, 0, 0.4); crate(r.cx + 2, r.cz + 1, 1.0, 0, 1); }
+    // yard
+    mFence(-98, -72, 98, 100, { s: [{ t: 98, w: 12 }] }, { h: 3.2 });
+    mPad(-6, 34, 6, 128, 'asphalt'); mPad(-6, 100, 6, 128, 'asphalt'); mPad(-98, 34, 98, 46, 'asphalt', [0.9, 0.9, 0.9]);
+    for (const [x, z] of [[-92, -66], [92, -66], [-92, 94], [92, 94]]) mTower(x, z, 7.5);
+    mHut(-14, 96, 4, 3); mHut(14, 96, 4, 3); sandbags(-8, 86, 6, 0, 1.1); sandbags(8, 86, 6, 0, 1.1); jersey(-4, 74, 0); jersey(4, 74, 0);
+    for (let k = 0; k < 4; k++) container(-84 + k * 7, 0, -58, 0, 1 + (k % 4)); container(-84, 0, -55.4, 0.1, 2); container(80, 0, -60, 1.57, 3); container(80, 0, -52, 1.57, 1);
+    mTank(80, 56, 5, 7, 0xc9c4b6); mTank(90, 56, 5, 7, 0xc9c4b6); mTank(-80, 58, 4.5, 6, 0xc9c4b6);
+    for (const [x, z] of [[-70, 66], [-62, 66], [-54, 66]]) { box('plaster', x, 0, z, 6, 2.8, 5, { c: 0x77786a }); box('concrete', x, 2.8, z, 6.4, 0.25, 5.4, { c: 0x6a6a64 }); }
+    barrel(30, 60); barrel(31, 61.2); crate(-30, 58, 1.2); crate(-31.4, 58.4, 1); sandbags(40, 52, 5, 0.3, 1.1); supplyCrate(-25, 40); supplyCrate(25, 40); supplyCrate(0, 56);
+    mLights(-90, -60, 90, 90, 30); mDunes(R, 110, 24);
+    M.veh.push({ x: 56, z: 72, yaw: Math.PI / 2 }, { x: 62, z: 72, yaw: Math.PI / 2 }, { x: -40, z: 70, yaw: 0 });
+    // landing zone, extraction
+    mPlaceSpawn(M, 0, 95, 126, 0, true); M.respawn = { x: 0, z: 6, y: B.roofTop, yaw: 0 }; M.navSeeds = [[0, 60], [0, 20]];
+    mPad(-9, 104, 9, 122, 'hazard', [1, 0.9, 0.5], 0.02);
+    // troops: 30 in departments
+    const per = [3, 3, 3, 2, 2, 3, 2, 3, 1, 1, 2, 2, 3, 0, 0]; let got = 0;
+    B.rooms.forEach((r, k) => { if (per[k]) got += mTroopsIn(M, r, per[k], k === 2 ? { archs: ['heavy', 'riot', 'commando'] } : k === 8 ? { archs: ['medic'] } : undefined); });
+    mTroopsArea(M, -92, 50, 92, 90, 6, { tag: 'yard', r: 10 });
+    M.engine = B.rooms[2];
+    M.cps = [{ x: 0, z: 22, r: 3.5, name: 'Command Centre' }, { x: 0, z: -4, r: 3.5, name: 'Operations Hall' }];
+    M.objs = [
+      OBJ.kill(30, 'Eliminate the 30 troops in the base', 'troop'),
+      OBJ.use([{ x: 0, z: -22.5, name: 'ENGINE ROOM' }], 8, 'Plant the bomb in the engine room', 'plant', { fuse: 100, onDone: [wave(10, 2, [{ x: 0, z: 90 }, { x: -50, z: 70 }, { x: 50, z: 70 }])] }),
+      OBJ.zone(0, 113, 9, 'ESCAPE through the gate before it blows!'),
+    ]; return M;
+  },
+});
+
+/* ---- 2. DRY WELL : oil depot at night ---- */
+MISSIONS.push({
+  id: 2, name: 'DRY WELL', sub: 'Operation Black Gold', diff: 3, lives: 4, half: 130, time: 1500, tier: 2, tags: ['Night', 'Fuel tanks', 'Vehicle escape'],
+  desc: 'A fortified refinery feeds the enemy war machine. Clear the depot, set charges on three storage tanks and escape in a vehicle through the north gate before the whole field goes up.',
+  look: { dim: 0.18, fog: 0x0e131c, fogD: 0.012, sun: 0.35, hemi: 0.45, env: 0.15, sunC: 0x8fa8ff },
+  build() {
+    const M = newM(2), R = M.R; mGround([0.42, 0.37, 0.3]); mPad(-8, -128, 8, 128, 'asphalt'); mPad(-110, -10, 110, 6, 'asphalt');
+    mFence(-110, -100, 110, 100, { s: [{ t: 110, w: 12 }], n: [{ t: 110, w: 12 }] }, { h: 3.2, c: 0x8f8a80 });
+    const tanks = [[-64, -56], [-34, -64], [46, -58], [72, -48], [-70, 62]]; for (const [x, z] of tanks) mTank(x, z, 11, 9.5, 0xb3aea2);
+    for (const [x, z] of [[-64, -56], [-34, -64], [46, -58]]) mPad(x - 14, z - 14, x + 14, z + 14, 'concrete', [0.8, 0.8, 0.78]);
+    const pump = mBuilding(-30, 14, 30, 46, { h: 4.4, cols: 3, rows: 1, names: ['PUMP HALL', 'MANIFOLD', 'CONTROL'], kinds: ['engine', 'crates', 'consoles'], seed: 21, extraDoors: 0.6, ext: [{ s: 'n', t: 15, w: 3.6 }, { s: 'n', t: 45, w: 3.2 }, { s: 's', t: 30, w: 3.2 }], xs: [-30, -6, 12, 30], zs: [14, 46] });
+    const admin = mBuilding(52, 20, 100, 56, { h: 4.2, cols: 3, rows: 2, names: ['OFFICES', 'DISPATCH', 'SECURITY', 'ARCHIVE', 'BREAK ROOM', 'LOCKERS'], kinds: ['office', 'consoles', 'racks', 'crates', 'tables', 'crates'], seed: 22, extraDoors: 0.5, ext: [{ s: 'w', t: 18, w: 3.4 }, { s: 'n', t: 24, w: 3.2 }] });
+    const wh = mBuilding(-102, 24, -52, 56, { h: 6, cols: 2, rows: 2, names: ['WAREHOUSE', 'REPAIR BAY', 'PARTS STORE', 'FOREMAN'], kinds: ['crates', 'crates', 'racks', 'office'], seed: 23, extraDoors: 0.5, ext: [{ s: 'e', t: 14, w: 4 }, { s: 'n', t: 25, w: 3.4 }] });
+    for (const B of [pump, admin, wh]) mFurnishAll(B, R);
+    for (let x = -50; x < 56; x += 6) box('metal', x, 0, -34, 0.6, 0.7, 5.6, { c: 0x6a5a40 });         // pipe run
+    for (let k = 0; k < 5; k++) container(-100 + k * 7, 0, -90, 0, 1 + k % 4); mTower(-104, -94, 8); mTower(104, -94, 8); mTower(-104, 94, 8); mTower(104, 94, 8);
+    mHut(-14, 94, 4, 3); mHut(14, 94, 4, 3); mHut(-14, -94, 4, 3); mHut(14, -94, 4, 3); sandbags(-6, 80, 5, 0, 1.1); sandbags(6, -80, 5, 0, 1.1); sandbags(30, -20, 4, 0.8, 1.1); sandbags(-24, -22, 4, -0.5, 1.1);
+    for (let k = 0; k < 10; k++) barrel(rr(-90, 90), rr(-14, 12)); for (const [x, z] of [[-20, -30], [22, -26], [60, -12], [-52, 8]]) crate(x, z, 1.3, 0, rr(0, 3)); supplyCrate(-6, 70); supplyCrate(8, -72); supplyCrate(60, 6);
+    mLights(-100, -90, 100, 90, 28); mDunes(R, 125, 22);
+    M.veh.push({ x: -10, z: 100 - 22, yaw: 0 }, { x: 14, z: 76, yaw: 0 }, { x: 40, z: -8, yaw: Math.PI / 2 }, { x: -44, z: -10, yaw: -Math.PI / 2 }, { x: 8, z: -66, yaw: Math.PI }, { x: -6, z: -20, yaw: 0 });
+    mPlaceSpawn(M, 0, 0, 122, 0, false); M.respawn = { x: 0, z: 112, yaw: 0 }; M.navSeeds = [[0, 100], [0, 0]];
+    mTroopsArea(M, -100, -80, 100, -20, 14, { r: 9 }); mTroopsArea(M, -100, -8, 100, 10, 4, { r: 9 }); mTroopsIn(M, pump.rooms[0], 3); mTroopsIn(M, pump.rooms[1], 1); mTroopsIn(M, pump.rooms[2], 2);
+    admin.rooms.forEach((r) => mTroopsIn(M, r, 1)); wh.rooms.forEach((r) => mTroopsIn(M, r, 2)); mTroopsArea(M, -100, 60, 100, 90, 4, { r: 9 });
+    M.cps = [{ x: 0, z: 60, r: 4, name: 'Main Road' }, { x: 0, z: -2, r: 4, name: 'Cross Road' }];
+    const site = (x, z) => ({ x, z: z + 13.5 });
+    M.objs = [
+      OBJ.kill(30, 'Clear the depot of enemy troops', 'troop'),
+      OBJ.use([{ ...site(-64, -56), name: 'TANK 1' }, { ...site(-34, -64), name: 'TANK 2' }, { ...site(46, -58), name: 'TANK 3' }], 7, 'Set charges on the three fuel tanks', 'plant', { fuse: 110, onDone: [wave(10, 3, [{ x: 0, z: -92 }, { x: 0, z: 90 }, { x: -90, z: 0 }])] }),
+      OBJ.zone(0, -122, 9, 'ESCAPE by VEHICLE through the north gate', { veh: true }),
+    ]; return M;
+  },
+});
+
+/* ---- 3. HARBOR SIEGE ---- */
+MISSIONS.push({
+  id: 3, name: 'HARBOR SIEGE', sub: 'Operation Lifeline', diff: 3, lives: 4, half: 135, time: 1800, tier: 2, tags: ['Hostages', 'Boss', 'Dockyard'],
+  desc: 'Five hostages are held across the dockyard. Free them from the warehouses and containers, take down the Harbour Master and reach the pier for extraction.',
+  look: { dim: 0.7, fog: 0x8aa0b0, fogD: 0.009, sun: 0.85 },
+  build() {
+    const M = newM(2), R = M.R; mGround([0.52, 0.5, 0.47]); mPad(-130, -130, 96, 130, 'asphalt', [0.62, 0.62, 0.64]);
+    emitQuad('tile', 96, -200, 330, 200, -0.35, (x, z) => [x / 9, z / 9], [0.1, 0.22, 0.3]);
+    wallRun('concrete', 97, -130, 97, -6, 0, 2.6, 1.0, [], { c: 0x8f8d86 }); wallRun('concrete', 97, 6, 97, 130, 0, 2.6, 1.0, [], { c: 0x8f8d86 });
+    box('wood', 112, 0, 0, 30, 0.5, 9, { c: 0x7a6548 }); for (let x = 100; x < 126; x += 6) { box('wood', x, 0.5, -4.2, 0.4, 0.9, 0.4, { c: 0x4a3a28 }); box('wood', x, 0.5, 4.2, 0.4, 0.9, 0.4, { c: 0x4a3a28 }); }
+    box('metal', 150, -3, -40, 90, 9, 22, { c: 0x2c3a46, col: false }); box('metal', 150, 6, -40, 70, 6, 14, { c: 0x9aa0a4, col: false });
+    mFence(-130, -130, 96, 130, { s: [{ t: 113, w: 12 }] }, { h: 3.0, c: 0x8d8a82 });
+    const w1 = mBuilding(-110, -100, -50, -50, { h: 6.2, cols: 3, rows: 2, names: ['COLD STORE', 'LOADING', 'CUSTOMS', 'OFFICE', 'CAGE', 'STORES'], kinds: ['crates', 'crates', 'office', 'office', 'crates', 'racks'], seed: 31, extraDoors: 0.5, ext: [{ s: 's', t: 15, w: 4 }, { s: 'e', t: 12, w: 4 }] });
+    const w2 = mBuilding(-30, -110, 40, -60, { h: 6.2, cols: 3, rows: 2, names: ['BOND STORE', 'PACKING', 'CAGE', 'WATCH ROOM', 'TOOLS', 'FREEZER'], kinds: ['crates', 'crates', 'crates', 'consoles', 'racks', 'crates'], seed: 32, extraDoors: 0.5, ext: [{ s: 's', t: 35, w: 4 }, { s: 'w', t: 12, w: 4 }] });
+    const w3 = mBuilding(-110, 40, -50, 90, { h: 6.2, cols: 3, rows: 2, names: ['WAREHOUSE', 'SORTING', 'CAGE', 'PORT OFFICE', 'LOCKERS', 'ARCHIVE'], kinds: ['crates', 'crates', 'crates', 'office', 'crates', 'racks'], seed: 33, extraDoors: 0.5, ext: [{ s: 'n', t: 15, w: 4 }, { s: 'e', t: 38, w: 4 }] });
+    const hm = mBuilding(40, 30, 84, 62, { h: 4.4, cols: 2, rows: 2, names: ['HARBOUR MASTER', 'RADIO ROOM', 'CHART ROOM', 'CREW QUARTERS'], kinds: ['consoles', 'consoles', 'tables', 'bunks'], seed: 34, extraDoors: 0.6, ext: [{ s: 'w', t: 14, w: 3.4 }, { s: 'e', t: 16, w: 3.2 }] });
+    for (const B of [w1, w2, w3, hm]) mFurnishAll(B, R);
+    for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) { if ((r + k) % 3 === 0 && r) continue; container(-20 + k * 14, 0, -20 + r * 7, 0, 1 + ((r + k) % 4)); if (R() < 0.4) container(-20 + k * 14, 2.6, -20 + r * 7, 0.05, 1 + ((r + 2 * k) % 4)); }
+    for (const [x, z] of [[70, -80], [70, 80]]) { for (const [a, b] of [[-5, -3], [5, -3], [-5, 3], [5, 3]]) box('metal', x + a, 0, z + b, 0.7, 18, 0.7, { c: 0xc9772a }); box('metal', x, 18, z, 8, 0.8, 10, { c: 0xc9772a }); box('metal', x + 14, 17, z, 30, 0.7, 0.7, { c: 0xc9772a, col: false }); }
+    mHut(104, -110, 4, 3); mTower(-122, -122, 8); mTower(88, -122, 8); mTower(-122, 122, 8); mTower(88, 122, 8);
+    for (let k = 0; k < 8; k++) barrel(rr(-100, 80), rr(-30, 30)); for (const [x, z] of [[20, 50], [-20, 20], [30, -50], [-70, -20]]) { crate(x, z, 1.3, 0, rr(0, 3)); sandbags(x + 4, z + 3, 4, rr(0, 3), 1.1); } supplyCrate(-5, 100); supplyCrate(60, 0); supplyCrate(-40, 0);
+    mLights(-120, -120, 90, 120, 30); mDunes(R, 135, 14);
+    M.veh.push({ x: 8, z: 90, yaw: 0 }, { x: -20, z: 100, yaw: 0 });
+    mPlaceSpawn(M, 0, 0, 126, 0, false); M.respawn = { x: 0, z: 118, yaw: 0 }; M.navSeeds = [[0, 110], [20, 0]];
+    mTroopsIn(M, w1.rooms[0], 2); w1.rooms.slice(1).forEach((r) => mTroopsIn(M, r, 2)); w2.rooms.forEach((r) => mTroopsIn(M, r, 2)); w3.rooms.forEach((r) => mTroopsIn(M, r, 2));
+    mTroopsArea(M, -20, -30, 80, 30, 6, { r: 8 }); mTroopsArea(M, -30, 30, 36, 110, 5, { r: 8 }); hm.rooms.slice(1).forEach((r) => mTroopsIn(M, r, 2));
+    const mr = hm.rooms[0]; mTroopsIn(M, mr, 1, { archs: ['juggernaut'], tag: 'boss' }); mTroopsIn(M, mr, 2, { archs: ['commando'] });
+    const hs = [[w1.rooms[4], 'COLD STORE'], [w2.rooms[2], 'BOND STORE'], [w3.rooms[2], 'CAGE'], [w3.rooms[5], 'ARCHIVE'], [w2.rooms[5], 'FREEZER']].map(([r, n]) => ({ x: r.cx, z: r.cz, name: n }));
+    M.hostages = hs; M.cps = [{ x: 0, z: 100, r: 4, name: 'Gate' }, { x: 20, z: 0, r: 4, name: 'Container Yard' }];
+    M.objs = [
+      OBJ.use(hs, 4, 'Free the five hostages', 'free', { onStart: [] }),
+      OBJ.kill(1, 'Take down the Harbour Master', 'boss'),
+      OBJ.zone(122, 0, 8, 'Reach the pier for extraction'),
+    ]; return M;
+  },
+});
+
+/* ---- 4. GLASS TOWER : roof drop, steal intel, kill colonel, back to the roof ---- */
+MISSIONS.push({
+  id: 4, name: 'GLASS TOWER', sub: 'Operation Skyfall', diff: 4, lives: 4, half: 120, time: 1800, tier: 3, tags: ['Parachute drop', 'Intel', 'Assassination'],
+  desc: 'Drop onto the roof of the enemy headquarters. Break into the vault, steal the launch codes, eliminate Colonel Rhode — then fight your way back UP to the roof for extraction.',
+  look: { dim: 0.45, fog: 0x2a3140, fogD: 0.0085, sun: 0.55, hemi: 0.7, env: 0.5, sunC: 0xa6b8ff },
+  build() {
+    const M = newM(3), R = M.R; mGround([0.4, 0.38, 0.34]); const h = 6.0;
+    const xs = [-72, -48, -24, 0, 24, 48, 72], zs = [-40, -13, 13, 40];
+    const names = ['LOBBY', 'CAFETERIA', 'LEGAL', 'FINANCE', 'MARKETING', 'MAIL ROOM', 'SECURITY', 'DATA CENTRE', 'THE VAULT', 'BOARDROOM', 'SERVER FARM', 'ARCHIVE', 'HR', 'COLONEL RHODE', 'EXECUTIVE SUITE', 'RECEPTION', 'GYM', 'SUPPLY'];
+    const kinds = ['tables', 'tables', 'office', 'office', 'office', 'crates', 'consoles', 'server', 'racks', 'tables', 'server', 'racks', 'office', 'consoles', 'office', 'tables', 'gym', 'crates'];
+    const stA = { x: -70.2, zs: 38.8, dir: -1 }, stB = { x: 70.2, zs: -38.8, dir: 1 }, holes = [{ x0: stA.x - 1, x1: stA.x + 1, z0: 33.5, z1: 39.4 }, { x0: stB.x - 1, x1: stB.x + 1, z0: -39.4, z1: -33.5 }];
+    const B = mBuilding(-72, -40, 72, 40, { h, xs, zs, names, kinds, seed: 41, holes, must: [[7, 13], [13, 14], [8, 9], [6, 7], [14, 15]], extraDoors: 0.45, bigWin: true, ext: [{ s: 's', t: 72, w: 4 }, { s: 'w', t: 53, w: 3.4 }] });
+    steps(stA.zs, stA.x, 'z', -1, 1.8, 0, B.roofTop, 11, 0.5); steps(stB.zs, stB.x, 'z', 1, 1.8, 0, B.roofTop, 11, 0.5);
+    B.rooms[12].kind = ''; B.rooms[0].kind = ''; B.rooms[5].kind = 'crates'; B.rooms[17].kind = 'crates'; mFurnishAll(B, R); mRoofProps(B, R, holes, 10); box('hazard', 0, B.roofTop, 0, 14, 0.05, 14, { col: false, c: 0xd9d06a });
+    mPad(-90, 40, 90, 64, 'asphalt'); mPad(-8, 40, 8, 125, 'asphalt');
+    for (let k = 0; k < 7; k++) { const x = -60 + k * 20; box('concrete', x, 0, 52, 4, 0.6, 3, { c: 0x6a6a68 }); tree(x, 46, 4.6); }
+    for (const [x, z] of [[-96, -30], [96, -30], [-96, 30], [96, 30]]) { box('plaster', x, 0, z, 10, 4, 14, { c: 0x55585c }); box('concrete', x, 4, z, 10.6, 0.3, 14.6, { c: 0x4a4a48 }); }
+    for (let k = 0; k < 6; k++) { car(-60 + k * 8, 58, 0.1, { burnt: k % 3 === 0 }); } jersey(-6, 66, 0); jersey(6, 66, 0); sandbags(0, 72, 6, 0, 1.1); supplyCrate(-20, 56); supplyCrate(30, 56);
+    mLights(-80, -60, 80, 90, 28); mDunes(R, 118, 12);
+    M.veh.push({ x: 20, z: 80, yaw: 0 });
+    mPlaceSpawn(M, 0, 100, 112, 0, true); M.respawn = { x: 0, z: 4, y: B.roofTop, yaw: 0 }; M.navSeeds = [[0, 90], [0, 50]];
+    const per = [3, 3, 3, 2, 3, 2, 3, 3, 3, 3, 3, 2, 2, 3, 2, 2, 2, 2];
+    B.rooms.forEach((r, k) => { if (k === 13) { mTroopsIn(M, r, 1, { archs: ['juggernaut'], tag: 'boss' }); mTroopsIn(M, r, 3, { archs: ['commando'] }); } else if (k === 8) mTroopsIn(M, r, 3, { archs: ['riot', 'heavy', 'commando'] }); else if (per[k]) mTroopsIn(M, r, per[k]); });
+    mTroopsArea(M, -80, 44, 80, 62, 8, { tag: 'yard', r: 10 });
+    M.cps = [{ x: 0, z: 30, r: 4, name: 'Lobby' }, { x: 0, z: 0, r: 4, name: 'Floor Centre' }];
+    const v = B.rooms[8]; M.objs = [
+      OBJ.use([{ x: v.cx, z: v.cz, name: 'VAULT TERMINAL' }], 10, 'Download the launch codes in the vault', 'intel'),
+      OBJ.kill(1, 'Eliminate Colonel Rhode', 'boss'),
+      OBJ.zone(0, 0, 8, 'Return to the ROOF for extraction (hold 20s)', { y: B.roofTop, hold: 20, onStart: [wave(12, 3, [{ x: 0, z: 30 }, { x: -50, z: 0 }, { x: 50, z: 0 }])] }),
+    ]; return M;
+  },
+});
+
+/* ---- 5. RADAR RIDGE ---- */
+MISSIONS.push({
+  id: 5, name: 'RADAR RIDGE', sub: 'Operation Blind Eye', diff: 4, lives: 4, half: 130, time: 2100, tier: 3, tags: ['Trenches', 'Bombs', 'Last stand'],
+  desc: 'Fight across the fortified ridge, destroy three radar installations, then hold the extraction point against wave after wave of reinforcements.',
+  look: { dim: 0.85, fog: 0xc8a888, fogD: 0.0075, sun: 1.0 },
+  build() {
+    const M = newM(3), R = M.R; mGround([0.8, 0.66, 0.46]);
+    // trench lines and rock walls give the ridge its layered feel
+    for (const z of [-14, 22, 58]) for (let k = 0; k < 7; k++) { if (k === 3) continue; box('concrete', -108 + k * 36, 0, z, 18, 1.5, 1.2, { c: 0xa28c6a }); sandbags(-108 + k * 36, z + 1.2, 12, 0, 1.0); }
+    mPad(-6, 0, 6, 128, 'asphalt');
+    const dish = (x, z) => { emitCyl('metal', x, 0, z, 1.6, 6, { c: 0x9a9fa3, seg: 12 }); addCollider(x - 1.6, 0, z - 1.6, x + 1.6, 6, z + 1.6); emitCyl('metal', x, 6, z, 7, 1.6, { c: 0xd7d9d6, seg: 20, r2: 1.2 }); addCollider(x - 5, 5.5, z - 5, x + 5, 8, z + 5); box('hazard', x, 0, z + 3.6, 7, 0.08, 1.0, { col: false }); box('props', x, 0, z - 4.5, 3, 2, 2, { c: 0x4d5a3a }); };
+    dish(-70, -88); dish(0, -96); dish(70, -88);
+    const B1 = mBuilding(-110, -64, -62, -20, { h: 4.2, cols: 2, rows: 2, names: ['BARRACKS', 'MESS', 'OPS', 'RADIO'], kinds: ['bunks', 'tables', 'consoles', 'consoles'], seed: 51, extraDoors: 0.5, ext: [{ s: 's', t: 12, w: 3.4 }, { s: 'e', t: 22, w: 3.2 }] });
+    const B2 = mBuilding(62, -64, 110, -20, { h: 4.2, cols: 2, rows: 2, names: ['ARMORY', 'GENERATORS', 'BUNKS', 'MEDICAL'], kinds: ['racks', 'engine', 'bunks', 'med'], seed: 52, extraDoors: 0.5, ext: [{ s: 's', t: 36, w: 3.4 }, { s: 'w', t: 22, w: 3.2 }] });
+    const B3 = mBuilding(-20, -64, 20, -40, { h: 4.2, cols: 2, rows: 1, names: ['CONTROL', 'ANALYSIS'], kinds: ['consoles', 'server'], seed: 53, extraDoors: 0.5, ext: [{ s: 's', t: 20, w: 3.4 }] });
+    for (const B of [B1, B2, B3]) mFurnishAll(B, R);
+    for (let k = 0; k < 6; k++) { mBunker(-100 + k * 40, 70, 0); mBunker(-90 + k * 36, 36, 0); } for (let k = 0; k < 8; k++) { sandbags(-80 + k * 22, 18, 4, 0, 1.1); barrel(-90 + k * 25, 22); }
+    mFence(-120, -120, 120, 120, {}, { h: 2.4, c: 0x8a8070 }); for (const [x, z] of [[-114, 112], [114, 112], [-114, -112], [114, -112]]) mTower(x, z, 8);
+    supplyCrate(-30, 60); supplyCrate(30, 60); supplyCrate(0, 30); supplyCrate(-40, -30); supplyCrate(40, -30); mLights(-100, -100, 100, 100, 40); mDunes(R, 130, 14);
+    M.veh.push({ x: -10, z: 118, yaw: Math.PI }, { x: 12, z: 118, yaw: Math.PI });
+    mPlaceSpawn(M, 0, 0, 116, 0, false); M.respawn = { x: 0, z: 110, yaw: 0 }; M.navSeeds = [[0, 100], [0, 20]];
+    [B1, B2, B3].forEach((B) => B.rooms.forEach((r) => mTroopsIn(M, r, 3)));
+    mTroopsArea(M, -110, 28, 110, 108, 18, { r: 10 }); mTroopsArea(M, -110, 4, 110, 40, 10, { r: 8 }); mTroopsArea(M, -100, -110, 100, -70, 8, { r: 8 });
+    M.cps = [{ x: 0, z: 50, r: 4, name: 'Lower Terrace' }, { x: 0, z: 10, r: 4, name: 'Middle Terrace' }, { x: 0, z: -60, r: 4, name: 'Summit' }];
+    M.objs = [
+      OBJ.kill(45, 'Clear the ridge of troops', 'troop'),
+      OBJ.use([{ x: -70, z: -80, name: 'RADAR 1' }, { x: 0, z: -88, name: 'RADAR 2' }, { x: 70, z: -80, name: 'RADAR 3' }], 8, 'Plant charges on the three radar dishes', 'plant', { fuse: 150 }),
+      OBJ.zone(0, 100, 10, 'Defend the extraction point (hold 45s)', { hold: 45, onStart: [wave(10, 3, [{ x: -90, z: 60 }, { x: 90, z: 60 }, { x: 0, z: 60 }]), wave(10, 4, [{ x: -90, z: 30 }, { x: 90, z: 30 }], { delay: 18 }), wave(8, 4, [{ x: 0, z: 40 }], { delay: 32 })] }),
+    ]; return M;
+  },
+});
+/* ============================ STORY MISSIONS 6-10 =========================== */
+
+/* ---- 6. REACTOR ZERO ---- */
+MISSIONS.push({
+  id: 6, name: 'REACTOR ZERO', sub: 'Operation Meltdown', diff: 4, lives: 4, half: 110, time: 2100, tier: 4, tags: ['Underground', 'Sabotage', 'Shields'],
+  desc: 'Deep inside a hardened reactor complex, shield troops and commandos hold every corridor. Kill the garrison, sabotage four coolant pumps, arm the core charge and run for the tunnel.',
+  look: { dim: 0.1, fog: 0x0a1014, fogD: 0.02, sun: 0.1, hemi: 0.5, env: 0.08, sunC: 0x6fa0b0 },
+  build() {
+    const M = newM(4), R = M.R; mGround([0.3, 0.3, 0.3]); const h = 5.2;
+    const xs = [-84, -56, -28, 0, 28, 56, 84], zs = [-56, -28, 0, 28, 56];
+    const names = ['ENTRY HALL', 'TURBINE A', 'TURBINE B', 'CONTROL ROOM', 'FUEL STORE', 'DECON', 'COOLANT A', 'REACTOR CORE', 'REACTOR CORE', 'COOLANT B', 'MAINTENANCE', 'SHIELD BAY', 'REACTOR CORE', 'REACTOR CORE', 'COOLANT C', 'GENERATORS', 'MONITORING', 'WASTE', 'PUMP HALL', 'COOLANT D', 'GUARD POST', 'BARRACKS', 'ARMORY', 'TUNNEL ACCESS'];
+    const kinds = ['crates', 'engine', 'engine', 'consoles', 'racks', 'lab', 'engine', '', '', 'engine', 'crates', 'racks', '', '', 'engine', 'engine', 'consoles', 'crates', 'engine', 'engine', 'bunks', 'bunks', 'racks', 'crates'];
+    const B = mBuilding(-84, -56, 84, 56, { h, xs, zs, names, kinds, seed: 61, roof: true, parapet: false, extraDoors: 0.5, must: [[1, 7], [2, 8], [7, 13], [8, 14], [13, 19], [14, 20], [20, 21]], win: false, c: 0x6a7076, ic: 0x7a8086, mat: 'concrete', floor: 0x55585c, ext: [{ s: 's', t: 14, w: 3.6 }, { s: 'w', t: 42, w: 3.4 }] });
+    mFurnishAll(B, R);
+    // central reactor core: columns of 4 rooms merged visually by a big cylinder
+    emitCyl('metal', 0, 0, 0, 5, 9, { c: 0x2f7f86, seg: 24 }); addCollider(-4.6, 0, -4.6, 4.6, 5, 4.6); emitCyl('hazard', 0, 0, 0, 5.2, 0.4, { seg: 24, col: false });
+    mPad(-6, 56, 6, 100, 'asphalt'); mFence(-96, -66, 96, 66, { s: [{ t: 96, w: 10 }] }, { h: 3, c: 0x6f726f });
+    supplyCrate(0, 70); supplyCrate(-60, 44); supplyCrate(60, -44); mDunes(R, 105, 10);
+    mPlaceSpawn(M, 0, 0, 100, 0, false); M.respawn = { x: 0, z: 92, yaw: 0 }; M.navSeeds = [[0, 80], [0, 90]];
+    B.rooms.forEach((r, k) => { if (k === 7 || k === 8 || k === 12 || k === 13) { mTroopsIn(M, r, 2, { archs: ['riot', 'commando'] }); } else mTroopsIn(M, r, 2); });
+    mTroopsArea(M, -90, 58, 90, 64, 4, { tag: 'yard', r: 8 });
+    const pump = [B.rooms[6], B.rooms[9], B.rooms[14], B.rooms[19]].map((r, i) => ({ x: r.cx, z: r.cz, name: 'PUMP ' + (i + 1) }));
+    M.cps = [{ x: -14, z: 41, r: 4, name: 'Entry Hall' }, { x: 0, z: 14, r: 4, name: 'Shield Bay' }];
+    const tun = B.rooms[23]; M.objs = [
+      OBJ.kill(44, 'Eliminate the reactor garrison', 'troop'),
+      OBJ.use(pump, 8, 'Sabotage the four coolant pumps', 'sabotage'),
+      OBJ.use([{ x: 0, z: 8, name: 'CORE' }], 8, 'Arm the core charge', 'plant', { fuse: 90, onDone: [wave(12, 4, [{ x: -40, z: 0 }, { x: 40, z: 0 }, { x: 0, z: -40 }])] }),
+      OBJ.zone(0, 80, 9, 'ESCAPE through the south gate!'),
+    ]; M.tunnel = tun; return M;
+  },
+});
+
+/* ---- 7. IRON CONVOY ---- */
+MISSIONS.push({
+  id: 7, name: 'IRON CONVOY', sub: 'Operation Roadkill', diff: 5, lives: 4, half: 135, time: 2100, tier: 4, tags: ['Convoy', 'Bridge', 'Vehicle escape'],
+  desc: 'A heavily armed convoy crawls along the desert highway. Destroy its escort, wire the bridge with charges and race across it in a captured vehicle before the span drops.',
+  look: { dim: 0.9, fog: 0xd8b890, fogD: 0.0065, sun: 1.1 },
+  build() {
+    const M = newM(4), R = M.R; mGround([0.86, 0.72, 0.5]); mPad(-135, -8, 135, 8, 'asphalt', [0.8, 0.8, 0.82]); box('hazard', 0, 0, 0, 270, 0.02, 0.3, { col: false, c: 0xd9d06a });
+    for (let k = 0; k < 8; k++) { const x = -100 + k * 26 + (k % 2) * 4, z = k % 2 ? 3 : -3; box('metal', x, 0.6, z, 12, 3.4, 3.0, { c: [0x5a6048, 0x6a6a58, 0x4a5440][k % 3] }); box('metal', x - 7.5, 0.6, z, 3.2, 2.4, 3.0, { c: 0x3a4030 }); for (const wx of [-4, 0, 4]) for (const wz of [-1.6, 1.6]) box('props', x + wx, 0, z + wz, 1.2, 1.2, 0.4, { c: 0x111111, col: false }); }
+    for (let k = 0; k < 14; k++) { const x = -120 + k * 18, side = k % 2 ? 1 : -1; sandbags(x, side * 14, 5, 0, 1.1); if (k % 3 === 0) box('metal', x + 4, 0, side * 18, 4, 2.2, 2.2, { c: 0x4a5a3a }); }
+    for (let k = 0; k < 10; k++) { const x = -120 + k * 26; box('concrete', x, 0, -26, 3, 2.2, 2.4, { c: 0xa89c80 }); box('concrete', x + 8, 0, 28, 2.4, 1.8, 2.0, { c: 0xa89c80 }); }
+    for (const x of [78, 94, 110]) { for (const z of [-12, 12]) { box('concrete', x, 0, z, 3, 9, 3, { c: 0x9a948a }); } box('concrete', x, 9, 0, 3.4, 0.6, 28, { col: false, c: 0x8a847a }); }
+    box('concrete', 94, 8.9, 0, 40, 0.6, 18, { col: false, c: 0x8c867c }); wallRun('concrete', 74, -9.6, 114, -9.6, 0, 1.3, 0.5, [], { c: 0xb0aa9e }); wallRun('concrete', 74, 9.6, 114, 9.6, 0, 1.3, 0.5, [], { c: 0xb0aa9e });
+    for (const z of [-34, 34]) mTower(-128, z, 8); mTower(120, -30, 8); mTower(120, 30, 8); mHut(-120, 18, 4, 3); mHut(-120, -18, 4, 3); supplyCrate(-110, 12); supplyCrate(0, 14); supplyCrate(60, -14);
+    mLights(-120, -20, 120, 20, 40); mDunes(R, 135, 16);
+    for (const x of [-124, -116, -108, -100]) M.veh.push({ x, z: -12, yaw: 0 }); M.veh.push({ x: -112, z: 12, yaw: 0 }, { x: -96, z: 12, yaw: Math.PI });
+    mPlaceSpawn(M, -128, 0, 0, -Math.PI / 2, false); M.respawn = { x: -126, z: 0, yaw: -Math.PI / 2 }; M.navSeeds = [[-126, 0], [0, 12]];
+    mTroopsArea(M, -112, -24, 70, 24, 56, { r: 9 }); mTroopsArea(M, 70, -24, 118, 24, 6, { r: 8, tag: 'bridge' });
+    M.cps = [{ x: -60, z: 0, r: 5, name: 'Convoy Head' }, { x: 40, z: 0, r: 5, name: 'Highway' }];
+    M.objs = [
+      OBJ.kill(52, 'Destroy the convoy escort', 'troop'),
+      OBJ.use([{ x: 78, z: -14, name: 'PYLON A' }, { x: 94, z: 14, name: 'PYLON B' }, { x: 110, z: -14, name: 'PYLON C' }], 6, 'Wire the bridge with charges', 'plant', { fuse: 70, onDone: [wave(10, 4, [{ x: 60, z: 0 }, { x: -20, z: 0 }, { x: 0, z: 20 }])] }),
+      OBJ.zone(128, 0, 9, 'DRIVE across the bridge — ESCAPE by vehicle', { veh: true }),
+    ]; return M;
+  },
+});
+
+/* ---- 8. PRISON BREAK ---- */
+MISSIONS.push({
+  id: 8, name: 'PRISON BREAK', sub: 'Operation Open Door', diff: 5, lives: 3, half: 130, time: 2400, tier: 4, tags: ['Prisoners', 'Wardens', 'Cell blocks'],
+  desc: 'Six prisoners are locked in three cell blocks guarded by juggernaut wardens. Break them out, put down both wardens and escape by the north breach.',
+  look: { dim: 0.3, fog: 0x1c222c, fogD: 0.0105, sun: 0.5, hemi: 0.55, env: 0.25, sunC: 0x9ab0ff },
+  build() {
+    const M = newM(4), R = M.R; mGround([0.38, 0.36, 0.33]); mPad(-120, -120, 120, 120, 'asphalt', [0.5, 0.5, 0.52]);
+    mFence(-120, -110, 120, 110, { s: [{ t: 120, w: 10 }], n: [{ t: 120, w: 12 }] }, { h: 5, c: 0x77746c, th: 0.9 });
+    const mk = (x0, z0, x1, z1, tag, seed) => mBuilding(x0, z0, x1, z1, { h: 4.6, cols: 4, rows: 2, names: Array.from({ length: 8 }, (_, i) => tag + (i + 1)), kinds: Array(8).fill('cell'), seed, extraDoors: 0.2, mat: 'concrete', c: 0x8d8a84, ic: 0x9a978f, floor: 0x55555a, ext: [{ s: 's', t: 20, w: 3.4 }, { s: 'n', t: 20, w: 3.2 }], win: false });
+    const A = mk(-100, -80, -40, -50, 'CELL A', 81), Bk = mk(-30, -80, 30, -50, 'CELL B', 82), C = mk(40, -80, 100, -50, 'CELL C', 83);
+    const adm = mBuilding(-40, 40, 40, 90, { h: 4.6, cols: 3, rows: 2, names: ['GATEHOUSE', 'WARDEN OFFICE', 'ARMORY', 'GUARD ROOM', 'CCTV', 'INTAKE'], kinds: ['office', 'consoles', 'racks', 'bunks', 'consoles', 'tables'], seed: 84, extraDoors: 0.5, ext: [{ s: 'n', t: 40, w: 3.6 }, { s: 's', t: 40, w: 3.6 }] });
+    const can = mBuilding(-100, 40, -56, 80, { h: 4.4, cols: 2, rows: 2, names: ['KITCHEN', 'CANTEEN', 'STORES', 'LAUNDRY'], kinds: ['tables', 'tables', 'crates', 'crates'], seed: 85, extraDoors: 0.5, ext: [{ s: 'e', t: 20, w: 3.4 }] });
+    const wk = mBuilding(56, 40, 100, 80, { h: 4.4, cols: 2, rows: 2, names: ['WORKSHOP', 'LIBRARY', 'CHAPEL', 'GYM'], kinds: ['crates', 'office', 'tables', 'gym'], seed: 86, extraDoors: 0.5, ext: [{ s: 'w', t: 20, w: 3.4 }] });
+    for (const B of [A, Bk, C, adm, can, wk]) mFurnishAll(B, R);
+    for (const [x, z] of [[-114, -104], [114, -104], [-114, 104], [114, 104], [0, -104], [0, 104]]) mTower(x, z, 9);
+    for (let k = 0; k < 6; k++) { sandbags(-70 + k * 28, -20, 5, 0, 1.1); box('metal', -70 + k * 28, 0, 8, 6, 2.4, 0.3, { c: 0x6a6e6a }); } for (let k = 0; k < 5; k++) { barrel(-80 + k * 40, 0); crate(-60 + k * 30, -34, 1.2, 0, R() * 3); }
+    supplyCrate(0, -30); supplyCrate(-60, 24); supplyCrate(60, 24); supplyCrate(0, 100); mLights(-100, -100, 100, 100, 28); mDunes(R, 125, 10);
+    M.veh.push({ x: 0, z: 118, yaw: 0 });
+    mPlaceSpawn(M, 0, 0, 122, 0, false); M.respawn = { x: 0, z: 116, yaw: 0 }; M.navSeeds = [[0, 110], [0, 0]];
+    for (const B of [A, Bk, C]) B.rooms.forEach((r) => mTroopsIn(M, r, 1)); [adm, can, wk].forEach((B) => B.rooms.forEach((r) => mTroopsIn(M, r, 2)));
+    mTroopsIn(M, adm.rooms[1], 1, { archs: ['juggernaut'], tag: 'boss' }); mTroopsIn(M, Bk.rooms[5], 1, { archs: ['juggernaut'], tag: 'boss' });
+    mTroopsArea(M, -110, -40, 110, 30, 22, { r: 10 }); mTroopsArea(M, -100, 92, 100, 104, 6, { r: 8 });
+    const hs = [[A.rooms[1], 'CELL A'], [A.rooms[6], 'CELL A'], [Bk.rooms[2], 'CELL B'], [Bk.rooms[7], 'CELL B'], [C.rooms[0], 'CELL C'], [C.rooms[5], 'CELL C']].map(([r, n], i) => ({ x: r.cx, z: r.cz, name: 'PRISONER ' + (i + 1) }));
+    M.hostages = hs; M.cps = [{ x: 0, z: 100, r: 4, name: 'Front Gate' }, { x: 0, z: 20, r: 4, name: 'Prison Yard' }];
+    M.objs = [
+      OBJ.use(hs, 4, 'Break out the six prisoners', 'free'),
+      OBJ.kill(2, 'Put down both wardens', 'boss'),
+      OBJ.zone(0, -122, 10, 'Escape through the north breach', {}),
+    ]; return M;
+  },
+});
+
+/* ---- 9. FORTRESS KHAN ---- */
+MISSIONS.push({
+  id: 9, name: 'FORTRESS KHAN', sub: 'Operation Iron Gate', diff: 5, lives: 3, half: 125, time: 2700, tier: 5, tags: ['Fortress', 'Powder stores', 'Juggernauts'],
+  desc: 'A walled stronghold guarded by elite commandos and juggernauts. Break the garrison, blow the three powder stores and fight your way out through the main gate.',
+  look: { dim: 0.55, fog: 0x7a6a58, fogD: 0.0095, sun: 0.75, sunC: 0xffb070 },
+  build() {
+    const M = newM(5), R = M.R; mGround([0.76, 0.62, 0.42]); mPad(-8, 70, 8, 130, 'gravel', [0.85, 0.8, 0.7]);
+    mFence(-96, -96, 96, 96, { s: [{ t: 96, w: 14 }] }, { h: 6, th: 1.4, c: 0xa8987a });
+    for (const [x, z] of [[-96, -96], [96, -96], [-96, 96], [96, 96], [0, -96], [-48, 96], [48, 96]]) { box('plaster', x, 0, z, 9, 11, 9, { c: 0xb4a484 }); box('concrete', x, 11, z, 10, 0.4, 10, { c: 0x8a7e66, col: false }); }
+    const keep = mBuilding(-36, -70, 36, -12, { h: 5.2, cols: 4, rows: 2, names: ['GREAT HALL', 'ARMORY', 'WAR ROOM', 'POWDER STORE A', 'BARRACKS', 'KITCHEN', 'TREASURY', 'CHAPEL'], kinds: ['tables', 'racks', 'consoles', 'crates', 'bunks', 'tables', 'crates', 'tables'], seed: 91, extraDoors: 0.5, must: [[0, 1], [1, 2], [2, 3]], c: 0xbcae8e, ic: 0xc8bc9e, ext: [{ s: 's', t: 36, w: 4 }, { s: 's', t: 14, w: 3.4 }] });
+    const arm = mBuilding(-84, -40, -50, 0, { h: 4.4, cols: 2, rows: 2, names: ['POWDER STORE B', 'MUNITIONS', 'SMITHY', 'STABLES'], kinds: ['crates', 'racks', 'crates', 'crates'], seed: 92, extraDoors: 0.5, c: 0xbcae8e, ic: 0xc8bc9e, ext: [{ s: 'e', t: 20, w: 3.4 }, { s: 's', t: 17, w: 3.4 }] });
+    const bar = mBuilding(50, -40, 84, 0, { h: 4.4, cols: 2, rows: 2, names: ['POWDER STORE C', 'MESS', 'QUARTERS', 'GUARDHOUSE'], kinds: ['crates', 'tables', 'bunks', 'consoles'], seed: 93, extraDoors: 0.5, c: 0xbcae8e, ic: 0xc8bc9e, ext: [{ s: 'w', t: 20, w: 3.4 }, { s: 's', t: 17, w: 3.4 }] });
+    const gh = mBuilding(-30, 40, 30, 76, { h: 4.4, cols: 3, rows: 1, names: ['GATE GUARD', 'CAPTAIN', 'ARMS RACK'], kinds: ['bunks', 'office', 'racks'], seed: 94, extraDoors: 0.6, c: 0xbcae8e, ic: 0xc8bc9e, ext: [{ s: 'n', t: 15, w: 3.4 }, { s: 'n', t: 45, w: 3.2 }, { s: 's', t: 30, w: 3.6 }] });
+    for (const B of [keep, arm, bar, gh]) mFurnishAll(B, R);
+    for (let k = 0; k < 8; k++) { const x = -70 + k * 20; box('wood', x, 0, 20 + (k % 2) * 8, 3.2, 2.2, 2.4, { c: 0x6b4a2a }); box('plaster', x, 2.2, 20 + (k % 2) * 8, 3.6, 0.2, 2.8, { c: 0xb03a2a, col: false }); }
+    for (let k = 0; k < 6; k++) { sandbags(-70 + k * 28, 30, 5, 0, 1.1); barrel(-72 + k * 28, 34); } box('concrete', 0, 0, 0, 5, 1.1, 5, { c: 0x8a7e66 }); emitCyl('concrete', 0, 1.1, 0, 1.4, 1.2, { c: 0x7a7058, seg: 12 });
+    supplyCrate(0, 14); supplyCrate(-40, 30); supplyCrate(40, 30); supplyCrate(0, -4); supplyCrate(0, 88); mDunes(R, 125, 12);
+    M.veh.push({ x: -16, z: 112, yaw: 0 });
+    mPlaceSpawn(M, 0, 0, 120, 0, false); M.respawn = { x: 0, z: 112, yaw: 0 }; M.navSeeds = [[0, 100], [0, 20]];
+    keep.rooms.forEach((r, k) => mTroopsIn(M, r, k === 0 ? 4 : 3)); [arm, bar].forEach((B) => B.rooms.forEach((r) => mTroopsIn(M, r, 3))); gh.rooms.forEach((r) => mTroopsIn(M, r, 3));
+    for (const r of [keep.rooms[2], arm.rooms[1], bar.rooms[1]]) mTroopsIn(M, r, 1, { archs: ['juggernaut'] });
+    mTroopsArea(M, -90, -90, 90, -8, 12, { r: 9 }); mTroopsArea(M, -90, 4, 90, 36, 16, { r: 9 }); mTroopsArea(M, -90, 80, 90, 92, 6, { r: 8 });
+    M.cps = [{ x: 0, z: 90, r: 4, name: 'Gatehouse' }, { x: 0, z: 14, r: 4, name: 'Courtyard' }];
+    const pa = keep.rooms[3], pb = arm.rooms[0], pc = bar.rooms[0];
+    M.objs = [
+      OBJ.kill(70, 'Break the fortress garrison', 'troop'),
+      OBJ.use([{ x: pa.cx, z: pa.cz, name: 'POWDER A' }, { x: pb.cx, z: pb.cz, name: 'POWDER B' }, { x: pc.cx, z: pc.cz, name: 'POWDER C' }], 8, 'Plant charges in the three powder stores', 'plant', { fuse: 130, onDone: [wave(14, 5, [{ x: 0, z: 30 }, { x: -60, z: 20 }, { x: 60, z: 20 }])] }),
+      OBJ.zone(0, 114, 10, 'Break out through the main gate!'),
+    ]; return M;
+  },
+});
+
+/* ---- 10. DEAD METRO : final assault ---- */
+MISSIONS.push({
+  id: 10, name: 'DEAD METRO', sub: 'Operation Final Stop', diff: 5, lives: 3, half: 135, time: 3600, tier: 5, tags: ['Final', 'General Voss', 'Doomsday device'],
+  desc: 'The last stand. Fight through the metro citadel, execute General Voss, arm both doomsday devices and reach the evac train before the station is wiped from the map.',
+  look: { dim: 0.12, fog: 0x1a0f12, fogD: 0.0125, sun: 0.3, hemi: 0.45, env: 0.1, sunC: 0xff7050 },
+  build() {
+    const M = newM(5), R = M.R; mGround([0.3, 0.26, 0.26]); mPad(-130, -130, 130, 130, 'asphalt', [0.4, 0.4, 0.42]);
+    const xs = [-80, -54, -28, 0, 28, 54, 80], zs = [-60, -30, 0, 30, 60];
+    const names = ['PLATFORM A', 'TICKET HALL', 'CONCOURSE', 'CONTROL', 'CONCOURSE', 'TICKET HALL', 'PLATFORM B', 'SIGNAL ROOM', 'MAINTENANCE', 'GENERATORS', 'SERVER HUB', 'ARMORY', 'BARRACKS', 'DEVICE ROOM A', 'POWER HALL', 'COMMAND BUNKER', 'GENERAL VOSS', 'SECURITY', 'BARRACKS II', 'DEVICE ROOM B', 'DEPOT', 'LOCKERS', 'MESS', 'WAR ROOM'];
+    const kinds = ['crates', 'tables', 'tables', 'consoles', 'tables', 'tables', 'crates', 'consoles', 'crates', 'engine', 'server', 'racks', 'bunks', '', 'engine', 'consoles', 'consoles', 'consoles', 'bunks', '', 'crates', 'crates', 'tables', 'consoles'];
+    const B = mBuilding(-80, -60, 80, 60, { h: 5.4, xs, zs, names, kinds, seed: 101, extraDoors: 0.5, must: [[3, 9], [9, 15], [15, 16], [14, 15], [16, 17], [13, 14], [19, 20], [8, 14]], mat: 'concrete', c: 0x6a6460, ic: 0x7a746e, floor: 0x4a4848, parapet: false, ext: [{ s: 's', t: 80, w: 4.4 }, { s: 'w', t: 75, w: 3.4 }, { s: 'e', t: 75, w: 3.4 }, { s: 'n', t: 80, w: 3.4 }] });
+    mFurnishAll(B, R);
+    for (const z of [-6, 6]) box('metal', 0, 0, z * 0 + (z < 0 ? -58 : 58), 150, 0.3, 0.3, { col: false, c: 0x333333 });
+    mPad(-6, 60, 6, 132, 'asphalt'); mPad(-6, -132, 6, -60, 'asphalt'); mFence(-110, -110, 110, 110, { s: [{ t: 110, w: 12 }], n: [{ t: 110, w: 12 }] }, { h: 4, c: 0x5a5856 });
+    // evac train
+    box('metal', 0, 0.5, -122, 40, 3.2, 3.4, { c: 0x8a2a2a }); for (let k = -18; k <= 18; k += 6) box('props', k, 1.6, -123.8, 3.0, 1.0, 0.05, { c: 0xd9c070, col: false }); box('metal', 22, 0.5, -122, 6, 3.2, 3.4, { c: 0x2a2f36 });
+    for (const [x, z] of [[-104, -104], [104, -104], [-104, 104], [104, 104]]) mTower(x, z, 9);
+    for (let k = 0; k < 10; k++) { sandbags(-90 + k * 20, 76, 5, 0, 1.1); sandbags(-90 + k * 20, -76, 5, 0, 1.1); } for (let k = 0; k < 6; k++) { car(-80 + k * 30, 90, 0.2, { burnt: true }); barrel(-70 + k * 26, 82); }
+    supplyCrate(0, 80); supplyCrate(-60, -76); supplyCrate(60, -76); supplyCrate(0, -84); supplyCrate(-40, 20); supplyCrate(40, -20); mLights(-100, -100, 100, 100, 30); mDunes(R, 135, 8);
+    M.veh.push({ x: -12, z: 120, yaw: 0 }, { x: 12, z: 120, yaw: 0 });
+    mPlaceSpawn(M, 0, 0, 126, 0, false); M.respawn = { x: 0, z: 118, yaw: 0 }; M.navSeeds = [[0, 100], [0, 70]];
+    B.rooms.forEach((r, k) => { if (k === 16) { mTroopsIn(M, r, 1, { archs: ['general'], tag: 'general' }); mTroopsIn(M, r, 4, { archs: ['commando', 'juggernaut'] }); } else if (k === 13 || k === 19) mTroopsIn(M, r, 3, { archs: ['commando', 'riot'] }); else mTroopsIn(M, r, 3); });
+    mTroopsArea(M, -105, 64, 105, 105, 14, { r: 10 }); mTroopsArea(M, -105, -105, 105, -64, 10, { r: 10 });
+    const da = B.rooms[13], db = B.rooms[19];
+    M.cps = [{ x: 0, z: 90, r: 4, name: 'Station Forecourt' }, { x: 0, z: 40, r: 4, name: 'Concourse' }];
+    M.objs = [
+      OBJ.kill(70, 'Break the citadel garrison', 'troop'),
+      OBJ.kill(1, 'Execute General Voss', 'general'),
+      OBJ.use([{ x: da.cx, z: da.cz, name: 'DEVICE A' }, { x: db.cx, z: db.cz, name: 'DEVICE B' }], 9, 'Arm both doomsday devices', 'plant', { fuse: 90, onDone: [wave(14, 5, [{ x: 0, z: 90 }, { x: 0, z: -90 }, { x: -90, z: 0 }, { x: 90, z: 0 }])] }),
+      OBJ.zone(0, -114, 9, 'Reach the EVAC TRAIN!'),
+    ]; return M;
+  },
+});
 /* ============================== NAVIGATION ================================ */
 const NAV = { cs: 1.5, n: 0, off: 0, blocked: null, reach: null, ready: false };
 function buildNav() {
@@ -1238,7 +1684,7 @@ function buildNav() {
   }
   // flood fill from a known open street cell (centre crossroads edge)
   NAV.reach = new Uint8Array(NAV.n * NAV.n); let seed = -1;
-  for (const [sx, sz] of [[0, -42], [42, 0], [-42, 0], [0, 42], [30, 30]]) { const c = navCell(sx, sz); if (!NAV.blocked[c]) { seed = c; break; } }
+  for (const [sx, sz] of (NAV.seeds || [[0, -42], [42, 0], [-42, 0], [0, 42], [30, 30]])) { const c = navCell(sx, sz); if (!NAV.blocked[c]) { seed = c; break; } }
   const st = [seed]; NAV.reach[seed] = 1; const n = NAV.n;
   while (st.length) { const c = st.pop(), i = c % n, j = (c / n) | 0; for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const ni = i + di, nj = j + dj; if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue; const k = nj * n + ni; if (NAV.reach[k] || NAV.blocked[k]) continue; NAV.reach[k] = 1; st.push(k); } }
   NAV.ready = true;
@@ -1256,12 +1702,12 @@ const _nbr = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -
 function navPath(ax, az, bx, bz) {
   if (!NAV.ready) return null; const n = NAV.n, s = navNearest(ax, az), g = navNearest(bx, bz); if (s === g) return [{ x: bx, z: bz }];
   const gi = g % n, gj = (g / n) | 0, came = new Map(), cost = new Map(), heap = new MinHeap(); cost.set(s, 0); heap.push(0, s); let found = false, iter = 0;
-  while (heap.size && iter++ < 14000) {
+  while (heap.size && iter++ < (NAV.cap || 14000)) {
     const [, c] = heap.pop(); if (c === g) { found = true; break; } const i = c % n, j = (c / n) | 0, cc = cost.get(c);
     for (const [di, dj, w] of _nbr) {
       const ni = i + di, nj = j + dj; if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue; const k = nj * n + ni; if (NAV.blocked[k]) continue;
       if (di && dj && (NAV.blocked[j * n + ni] || NAV.blocked[nj * n + i])) continue;
-      const nc = cc + w; if (cost.has(k) && cost.get(k) <= nc) continue; cost.set(k, nc); came.set(k, c); const h = Math.hypot(ni - gi, nj - gj); heap.push(nc + h * 1.05, k);
+      const nc = cc + w; if (cost.has(k) && cost.get(k) <= nc) continue; cost.set(k, nc); came.set(k, c); const h = Math.hypot(ni - gi, nj - gj); heap.push(nc + h * (NAV.hw || 1.05), k);
     }
   }
   if (!found) return null; const cells = []; let c = g; while (c !== s) { cells.push(c); c = came.get(c); } cells.reverse();
@@ -1299,9 +1745,9 @@ const GRADE = {
 };
 function skyMaterial() {
   return new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { sun: { value: SUN_DIR.clone() }, time: { value: 0 } },
+    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { sun: { value: SUN_DIR.clone() }, time: { value: 0 }, dim: { value: 1 } },
     vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: `varying vec3 vP; uniform vec3 sun; uniform float time;
+    fragmentShader: `varying vec3 vP; uniform vec3 sun; uniform float time; uniform float dim;
     float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
     float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
     float fbm(vec2 p){ float a = 0.5, s = 0.0; for(int i=0;i<5;i++){ s += a*noise(p); p *= 2.03; a *= 0.5; } return s; }
@@ -1310,7 +1756,7 @@ function skyMaterial() {
       vec3 col = mix(hor, zen, pow(y, 0.55)); if (d.y < 0.0) col = mix(hor, low, clamp(-d.y*4.0, 0.0, 1.0));
       float sd = max(dot(d, normalize(sun)), 0.0); col += vec3(1.0,0.72,0.42) * (pow(sd, 6.0) * 0.45 + pow(sd, 220.0) * 3.0);
       if (d.y > 0.0) { vec2 uv = d.xz / (d.y + 0.25) * 1.3 + time * 0.004; float c = smoothstep(0.45, 0.8, fbm(uv * 2.2)); vec3 cc = mix(vec3(0.95,0.78,0.62), vec3(0.42,0.40,0.46), c*0.6); col = mix(col, cc, c * 0.7 * smoothstep(0.0, 0.25, d.y)); }
-      gl_FragColor = vec4(col, 1.0); }`,
+      col *= dim; if (dim < 0.9 && d.y > 0.04) { vec2 sp = floor(d.xz / (d.y + 0.3) * 140.0); col += vec3(step(0.9965, hash(sp))) * (1.0 - dim); } gl_FragColor = vec4(col, 1.0); }`,
   });
 }
 function initRenderer(canvas) {
@@ -1522,7 +1968,7 @@ class Player {
     this.equip = p.equip.map((id) => ({ id, n: EQUIP[id].count })); this.buildVM();
   }
   get w() { return WEAPONS[this.weapons[this.cur].id]; } get ws() { return this.weapons[this.cur]; }
-  spawn(x, z, yaw) { if (this.veh) this.exitVeh(true); this.pos.set(x, groundAt(x, z, CFG.RADIUS, 5), z); this.yaw = yaw; this.pitch = 0; this.vx = this.vz = this.vy = 0; this.hp = this.maxHp; this.alive = true; this.invuln = 2.2; this.mantle = null; this.slideT = 0; this.recoil = 0; this.reloadT = 0; this.swapT = 0.4; this.deadT = 0; this.fallT = 0; this.weapons.forEach((s) => { s.mag = WEAPONS[s.id].mag; s.reserve = Math.max(s.reserve, WEAPONS[s.id].reserve * 0.6); }); this.equip.forEach((e) => { e.n = EQUIP[e.id].count; }); this.prone = false; this.proneK = 0; this.dodgeCd = 0; this.dodgeT = 0; this.crouched = false; if (this.body) this.body.rig.reset(); }
+  spawn(x, z, yaw) { this.chute = false; if (this.veh) this.exitVeh(true); this.pos.set(x, groundAt(x, z, CFG.RADIUS, 5), z); this.yaw = yaw; this.pitch = 0; this.vx = this.vz = this.vy = 0; this.hp = this.maxHp; this.alive = true; this.invuln = 2.2; this.mantle = null; this.slideT = 0; this.recoil = 0; this.reloadT = 0; this.swapT = 0.4; this.deadT = 0; this.fallT = 0; this.weapons.forEach((s) => { s.mag = WEAPONS[s.id].mag; s.reserve = Math.max(s.reserve, WEAPONS[s.id].reserve * 0.6); }); this.equip.forEach((e) => { e.n = EQUIP[e.id].count; }); this.prone = false; this.proneK = 0; this.dodgeCd = 0; this.dodgeT = 0; this.crouched = false; if (this.body) this.body.rig.reset(); }
   /* ---------------------------- first-person viewmodel ------------------- */
   buildVM() {
     if (this.vm) viewScene.remove(this.vm.root);
@@ -1594,13 +2040,13 @@ class Player {
     sp *= this.w.move * (this.perks.has('marathon') ? 1.06 : 1) * (this.boostT > 0 ? 1.28 : 1) * (mag < 1 ? Math.max(0.5, mag) : 1);
     if (this.mantle) { this.mantleStep(dt); }
     else {
-      const acc = this.slideT > 0 || this.dodgeT > 0.15 ? 0 : this.onGround ? 70 : 11;
+      const acc = this.slideT > 0 || this.dodgeT > 0.15 ? 0 : this.onGround ? 70 : this.chute ? 22 : 11;
       if (this.dodgeT > 0.15) { const k = Math.exp(-dt * 2.2); this.vx *= k; this.vz *= k; } else if (this.slideT > 0) { const k = Math.exp(-dt * 1.7); this.vx *= k; this.vz *= k; }
       else if (this.dodgeT > 0.15) { /* committed dodge */ }
       else if (movingIn) { const tx = wx / Math.max(wl, 1e-4) * sp * mag, tz = wz / Math.max(wl, 1e-4) * sp * mag, dx = tx - this.vx, dz = tz - this.vz, dl = hyp(dx, dz), st = Math.min(dl, acc * dt); if (dl > 1e-5) { this.vx += dx / dl * st; this.vz += dz / dl * st; } }
       else { const l = hyp(this.vx, this.vz), st = Math.min(l, (this.onGround ? 55 : 2) * dt); if (l > 1e-5) { this.vx -= this.vx / l * st; this.vz -= this.vz / l * st; } }
       if (IN.jump) { IN.jump = false; if (this.prone) { this.prone = false; } else if (this.onGround && this.slideT <= 0) { this.vy = CFG.JUMP; this.onGround = false; this.crouched = false; G.snd.jump(); } else if (!this.onGround) this.tryMantle(wx, wz, wl); }
-      if (!this.onGround) this.vy -= CFG.GRAV * dt;
+      if (!this.onGround) { this.vy -= CFG.GRAV * dt; if (this.chute) this.vy = Math.max(this.vy, -5.4); }
       // horizontal move + collision
       const feet = this.pos.y, r = CFG.RADIUS, hgt = lerp(lerp(CFG.HEIGHT, 1.2, this.crouchK), 0.65, this.proneK); let nx = this.pos.x + this.vx * dt, nz = this.pos.z + this.vz * dt;
       nx = clamp(nx, -CFG.HALF + 0.6, CFG.HALF - 0.6); nz = clamp(nz, -CFG.HALF + 0.6, CFG.HALF - 0.6);
@@ -1611,7 +2057,7 @@ class Player {
       const g = groundAt(this.pos.x, this.pos.z, r * 0.9, this.pos.y);
       if (this.vy > 0) { const c = ceilingAt(this.pos.x, this.pos.z, r * 0.9, this.pos.y + hgt - 0.1); if (this.pos.y + hgt + this.vy * dt > c && c < 1e8) { this.vy = 0; this.pos.y = Math.min(this.pos.y, c - hgt - 0.01); } }
       this.pos.y += this.vy * dt;
-      if (this.vy <= 0 && this.pos.y <= g + 0.03) { if (!this.onGround && this.vy < -4) { G.snd.land(); this.landKick = clamp(-this.vy / 12, 0, 1); if (this.vy < -15) this.hurt((-this.vy - 15) * 9, null, 'fall'); } this.pos.y = g; this.vy = 0; this.onGround = true; }
+      if (this.vy <= 0 && this.pos.y <= g + 0.03) { this.chute = false; if (!this.onGround && this.vy < -4) { G.snd.land(); this.landKick = clamp(-this.vy / 12, 0, 1); if (this.vy < -15) this.hurt((-this.vy - 15) * 9, null, 'fall'); } this.pos.y = g; this.vy = 0; this.onGround = true; }
       else if (this.onGround && this.pos.y - g < 0.7 && this.vy <= 0) { this.pos.y = g; }   // walking down stairs
       else if (this.pos.y > g + 0.03) { this.onGround = false; }
       if (this.pos.y < -30) this.hurt(999, null, 'void');
@@ -1783,6 +2229,7 @@ class Bot {
     this.gun = null; this.wid = 'ar1'; this.state = 'ROAM'; this.path = null; this.pi = 0; this.goal = null; this.target = null; this.seenT = -99; this.lastSeen = null; this.thinkT = rand(0, 0.3); this.fireCd = 0; this.burst = 0; this.strafe = 1; this.strafeT = 0; this.react = 0; this.idleT = 0; this.stuckT = 0; this.lastPos = { x: 0, z: 0 }; this.respawnAt = 0; this.pingT = 0; this.aimYaw = 0; this.aimPitch = 0; this.hit = 0; this.deadT = 0; this.vis = 1; this.moveSp = 0; this.repathT = 0;
     if (team === 'blue') this.makeTag();
   }
+  detach() { G.scene.remove(this.root); if (this.gun) G.scene.remove(this.gun); this.alive = false; }
   makeTag() { const c = cv(0, 256, 64), x = c.getContext('2d'); x.fillStyle = 'rgba(8,16,28,0.55)'; x.fillRect(0, 12, 256, 40); x.fillStyle = '#7fb4ff'; x.font = 'bold 30px Arial'; x.textAlign = 'center'; x.fillText(this.name, 128, 43); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; this.tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true })); this.tag.scale.set(1.1, 0.28, 1); this.tag.renderOrder = 20; this.root.add(this.tag); this.tag.position.y = 2.25; }
   isEnemyOf(o) { return G.match.mode.teams ? this.team !== o.team : this !== o; }
   spawnAt(p) {
@@ -1791,6 +2238,8 @@ class Bot {
   }
   pickGoal() {
     const m = G.match; let g; const r = Math.random();
+    if (this.hunt && m.player.alive) { g = { x: m.player.pos.x + rand(-8, 8), z: m.player.pos.z + rand(-8, 8) }; this.goal = g; this.path = navPath(this.x, this.z, g.x, g.z); this.pi = 0; if (!this.path) this.goal = null; return; }
+    if (this.post) { const p = this.post, a = rand(0, 6.28), rd = rand(0, p.r || 3); g = { x: p.x + Math.cos(a) * rd, z: p.z + Math.sin(a) * rd }; this.goal = g; this.path = navPath(this.x, this.z, g.x, g.z); this.pi = 0; if (!this.path) this.goal = null; return; }
     if (r < 0.5 && HOTSPOTS.length) { let pool = HOTSPOTS; if (m.mode.teams) pool = HOTSPOTS.filter((h) => this.team === 'blue' ? h.x > -30 : h.x < 30); g = pick(pool.length ? pool : HOTSPOTS); }
     else if (r < 0.75 && m.player.alive && this.isEnemyOf(m.player)) { g = { x: m.player.pos.x + rand(-14, 14), z: m.player.pos.z + rand(-14, 14) }; }
     else g = randomNavPoint(); this.goal = g; this.path = navPath(this.x, this.z, g.x, g.z); this.pi = 0; if (!this.path) this.goal = null;
@@ -1808,9 +2257,9 @@ class Bot {
   }
   think() {
     this.perceive(); const t = this.target;
-    if (t && G.t - this.seenT < 0.5 && t.alive) { if (this.state !== 'COMBAT') { this.state = 'COMBAT'; this.path = null; this.repathT = 0; } }
+    if (t && G.t - this.seenT < 0.5 && t.alive) { if (this.state !== 'COMBAT') { this.state = 'COMBAT'; this.path = null; this.repathT = 0; if (G.match.onSpotted) G.match.onSpotted(this); } }
     else if (this.state === 'COMBAT') { this.state = 'SEARCH'; this.goal = this.lastSeen; if (this.goal) { this.path = navPath(this.x, this.z, this.goal.x, this.goal.z); this.pi = 0; } this.target = null; this.idleT = 0; }
-    if (this.state === 'ROAM' && (!this.path || this.pi >= this.path.length)) this.pickGoal();
+    if (this.state === 'ROAM' && (!this.path || this.pi >= this.path.length)) { if (this.post && !this.hunt) { this.holdT = (this.holdT || 0) + 0.25; if (this.holdT > (this.holdMax || 2)) { this.holdT = 0; this.holdMax = rand(2.5, 7); this.pickGoal(); } } else this.pickGoal(); }
     if (this.state === 'SEARCH' && (!this.path || this.pi >= this.path.length)) { this.idleT += 0.25; if (this.idleT > 2.2) { this.state = 'ROAM'; this.path = null; } }
   }
   damage(amt, by, head) {
@@ -1838,7 +2287,7 @@ class Bot {
       else { mvx = -dz / d * this.strafe; mvz = dx / d * this.strafe; speed = 2.6; }
       this.aimAt(t, dt, D);
     } else if (this.path && this.pi < this.path.length) {
-      const wp = this.path[this.pi], ex = wp.x - this.x, ez = wp.z - this.z, el = hyp(ex, ez); if (el < 1.1) this.pi++; else { mvx = ex / el; mvz = ez / el; speed = this.state === 'SEARCH' ? 4.6 : 5.0; faceT = Math.atan2(-mvx, -mvz); }
+      const wp = this.path[this.pi], ex = wp.x - this.x, ez = wp.z - this.z, el = hyp(ex, ez); if (el < 1.1) this.pi++; else { mvx = ex / el; mvz = ez / el; speed = this.state === 'SEARCH' ? 4.6 : this.post && !this.hunt ? 2.3 : 5.0; faceT = Math.atan2(-mvx, -mvz); }
     }
     // stance + tricks
     const combat = this.state === 'COMBAT'; this.rollCd -= dt; this.hopT = Math.max(0, this.hopT - dt);
@@ -2216,12 +2665,243 @@ class Match {
   }
   dispose() { this.boxes.forEach((b) => b.dispose()); this.boxes = []; this.nades.forEach((n) => G.scene.remove(n.m)); this.nades = []; if (this.gunship && this.gunship.obj) G.scene.remove(this.gunship.obj); G.bots.forEach((b) => { G.scene.remove(b.root); if (b.gun) G.scene.remove(b.gun); }); G.bots = []; G.noise = null; disposeVehicles(); }
 }
+/* ============================ STORY MODE ENGINE ============================= */
+ARCH.general = Object.assign({}, ARCH.juggernaut, { name: 'General', w: 0, hp: 1250, spd: 0.82, weapons: ['ar1', 'bullpup'], traits: ['armor', 'boss', 'heal'], look: Object.assign({}, ARCH.juggernaut.look, { hatC: '#6a1a1a', vestC: '#6a1a1a' }) });
+const BOSS_NAMES = { boss: ['WARDEN', 'HARBOUR MASTER', 'COLONEL RHODE'], general: ['GENERAL VOSS'] };
+const SW = { on: false, saved: null, root: null, look0: null };
+
+function storyEnter(def) {
+  if (SW.on) storyLeave();
+  SW.saved = { col: COL.slice(), grid: GRID.map((l) => l.slice()), signs: SIGNS.slice(), ships: SHIP_SPOTS.slice(), cars: CAR_SPOTS.slice(), veh: VEH_SPOTS.slice(), supply: SUPPLY.slice(), chunks: CHUNKS.slice(), nav: Object.assign({}, NAV), half: CFG.HALF, hot: HOTSPOTS, world: G.world, mm: MM.img };
+  COL.length = 0; for (const l of GRID) l.length = 0; SIGNS.length = 0; SHIP_SPOTS.length = 0; CAR_SPOTS.length = 0; VEH_SPOTS.length = 0; SUPPLY.length = 0; CHUNKS.length = 0; for (const k of Object.keys(ACC)) delete ACC[k];
+  if (G.world && G.world.root) G.world.root.visible = false;
+  CFG.HALF = def.half; NAV.seeds = null; G.storyLive = true; SW.on = true;
+  const M = def.build(); def._M = M;
+  NAV.seeds = M.navSeeds; buildNav(); NAV.cap = 30000; NAV.hw = 1.5; mFinalize(M); finalizeWorld(); SW.root = G.world.root; HOTSPOTS = []; buildMinimapImage();
+  for (const v of M.veh) VEH_SPOTS.push(v);
+  storyLook(def.look);
+  return M;
+}
+function storyEnv(k) { for (const m of Object.values(MAT)) { if (m.envMapIntensity === undefined) continue; if (m.userData._env0 === undefined) m.userData._env0 = m.envMapIntensity; m.envMapIntensity = m.userData._env0 * k; } }
+function storyLook(look) {
+  const s = G.scene; if (!s.fog || !look) return;
+  if (!SW.look0) SW.look0 = { fog: s.fog.color.getHex(), fogD: s.fog.density, hemi: hemi.intensity, sun: sunLight.intensity, sunC: sunLight.color.getHex(), dim: skyMesh.material.uniforms.dim.value, hemiC: hemi.color.getHex() };
+  const L0 = SW.look0; s.fog.color.setHex(look.fog !== undefined ? look.fog : L0.fog); s.fog.density = look.fogD !== undefined ? look.fogD : L0.fogD;
+  hemi.intensity = L0.hemi * (look.hemi !== undefined ? look.hemi : 1); sunLight.intensity = L0.sun * (look.sun !== undefined ? look.sun : 1); sunLight.color.setHex(look.sunC !== undefined ? look.sunC : L0.sunC); storyEnv(look.env !== undefined ? look.env : 1); skyMesh.material.uniforms.dim.value = look.dim !== undefined ? look.dim : 1;
+}
+function storyLeave() {
+  G.storyMission = null; if (!SW.on) return; SW.on = false; G.storyLive = false;
+  if (SW.root) { G.scene.remove(SW.root); SW.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material.map && !o.material.userData.keep) { try { o.material.map.dispose(); } catch {} } }); SW.root = null; }
+  const sv = SW.saved; if (sv) {
+    COL.length = 0; for (const b of sv.col) COL.push(b); GRID.forEach((l, i) => { l.length = 0; for (const b of sv.grid[i]) l.push(b); });
+    SIGNS.length = 0; sv.signs.forEach((x) => SIGNS.push(x)); SHIP_SPOTS.length = 0; sv.ships.forEach((x) => SHIP_SPOTS.push(x)); CAR_SPOTS.length = 0; sv.cars.forEach((x) => CAR_SPOTS.push(x)); VEH_SPOTS.length = 0; sv.veh.forEach((x) => VEH_SPOTS.push(x)); SUPPLY.length = 0; sv.supply.forEach((x) => SUPPLY.push(x)); CHUNKS.length = 0; sv.chunks.forEach((x) => CHUNKS.push(x));
+    Object.assign(NAV, sv.nav); NAV.cap = undefined; NAV.hw = undefined; NAV.seeds = sv.nav.seeds; CFG.HALF = sv.half; HOTSPOTS = sv.hot; G.world = sv.world; MM.img = sv.mm; if (G.world && G.world.root) G.world.root.visible = true; SW.saved = null;
+  }
+  if (SW.look0 && G.scene.fog) { const L0 = SW.look0; G.scene.fog.color.setHex(L0.fog); G.scene.fog.density = L0.fogD; hemi.intensity = L0.hemi; sunLight.intensity = L0.sun; sunLight.color.setHex(L0.sunC); storyEnv(1); skyMesh.material.uniforms.dim.value = L0.dim; }
+}
+async function startStory(id) {
+  const def = MISSIONS.find((m) => m.id === id); if (!def) return; if (G.needReload) { location.reload(); return; }
+  const boot = document.getElementById('boot'), msg = document.getElementById('bootmsg'), bar = document.getElementById('bootbar'); closeModal();
+  if (G.match) { G.match.dispose(); G.match = null; }
+  if (boot) { boot.classList.remove('hide'); if (msg) msg.textContent = 'Building mission ' + id + ': ' + def.name + '…'; if (bar) bar.style.width = '50%'; } await new Promise((r) => setTimeout(r, 60));
+  try { storyEnter(def); G.storyMission = def; G.profile.storySel = id; saveProfile(); } catch (e) { console.error(e); if (boot) boot.classList.add('hide'); toast('Could not build mission: ' + e.message); storyLeave(); return; }
+  if (boot) boot.classList.add('hide'); startMatch();
+}
+const storyDone = (id) => (G.profile.story && G.profile.story.done || []).includes(id);
+const storyOpen = (id) => id === 1 || storyDone(id - 1) || storyDone(id);
+function storyPaneHTML() {
+  const p = G.profile, sel = p.storySel || 1, done = (p.story && p.story.done || []).length;
+  let h = `<h3>Campaign · ${done}/${MISSIONS.length} complete</h3><div class="stlist">`;
+  for (const m of MISSIONS) { const open = storyOpen(m.id), d = storyDone(m.id), best = p.story && p.story.best && p.story.best[m.id]; h += `<button class="stc ${m.id === sel ? 'sel' : ''} ${open ? '' : 'lock'}" data-story="${m.id}"><i>${m.id}</i><b>${open ? m.name : 'LOCKED'}</b><span>${open ? m.sub : 'Complete mission ' + (m.id - 1)}</span><em>${d ? '✓ ' + (best ? Math.floor(best / 60) + ':' + String(Math.floor(best % 60)).padStart(2, '0') : 'DONE') : open ? DIFFS[m.diff].name : ''}</em></button>`; }
+  h += '</div>'; const m = MISSIONS.find((q) => q.id === sel) || MISSIONS[0];
+  if (storyOpen(m.id)) h += `<div class="brief"><small>MISSION ${m.id} · ${DIFFS[m.diff].name.toUpperCase()} · ${m.lives} LIVES</small><h4>${m.name}</h4><p>${m.desc}</p><div class="tags">${m.tags.map((t) => `<u>${t}</u>`).join('')}</div><p class="hint">Press DEPLOY to begin. Checkpoints heal you; enemies never respawn.</p></div>`;
+  return h;
+}
+function storyUnlockedAll() { const s = G.profile.story || (G.profile.story = { done: [], best: {} }); for (const m of MISSIONS) if (!s.done.includes(m.id)) s.done.push(m.id); saveProfile(); }
+
+/* --------------------------- mission match ------------------------------- */
+class StoryMatch extends Match {
+  constructor(def) {
+    super('story', def.diff); this.story = true; this.def = def; this.M = def._M; this.time = def.time; this.lives = def.lives; this.t0 = G.t; this.diff0 = G.profile.diff; G.profile.diff = def.diff;
+    this.recs = []; this.kills = { all: 0 }; this.objI = -1; this.obj = null; this.fuse = null; this.planted = []; this.beacons = []; this.pending = []; this.chan = null; this.cp = null; this.checkpoint = null; this.finale = 0; this.zoneT = 0; this.strT = 0; this.hostageFx = []; this.bombFx = []; this.landed = false; this.nextCpMsg = 0; this.deaths = 0; this.alarm = 0;
+  }
+  start() {
+    const P = this.player, M = this.M; G.bots.forEach((b) => b.detach && b.detach()); G.bots = []; spawnVehicles();
+    P.team = 'blue'; P.id = 'p'; P.setLoadout(G.profile); this.recs = M.troops.map((t, i) => ({ ...t, i, alive: true, bot: null, hp: null }));
+    this.supply = SUPPLY.map((s) => ({ ...s, cd: 0 })); this.hostageFx = (M.hostages || []).map((h, i) => this.makeHostage(h, i));
+    this.spawnPlayer(true); this.running = true; this.banner0 = 3; G.hud.matchStart(this); this.beginObjective(0);
+    for (let k = 0; k < 8; k++) this.streamTroops(true);
+    G.hud.banner(this.def.name, 'Mission ' + this.def.id + ' · ' + this.def.sub);
+  }
+  spawnPlayer(first) {
+    const P = this.player, M = this.M, s = first ? M.spawn : (this.checkpoint || M.respawn), yaw = s.yaw || 0; P.spawn(s.x, s.z, yaw);
+    if (first && M.spawn.chute) { P.pos.y = M.spawn.y; P.onGround = false; P.chute = true; P.vx = -Math.sin(yaw) * 7; P.vz = -Math.cos(yaw) * 7; P.vy = -2; }
+    else if (s.y !== undefined && s.y > 5) { P.pos.y = s.y + 0.05; P.onGround = false; }
+    P.crouched = false; G.hud.onRespawn && G.hud.onRespawn(); this.landed = !P.chute;
+  }
+  /* ------------------------- troop streaming ------------------------------ */
+  makeBot(r) {
+    const nm = r.tag === 'general' ? BOSS_NAMES.general[0] : r.tag === 'boss' ? BOSS_NAMES.boss[(this.def.id + r.i) % 3] : CALLSIGNS[r.i % CALLSIGNS.length];
+    const b = new Bot(r.i, 'red', nm, r.arch); b.rec = r; b.post = r.hunt ? null : r.post; b.hunt = !!r.hunt; G.bots.push(b); b.spawnAt({ x: r.x, z: r.z }); b.invuln = 0.3; if (r.hp) b.hp = r.hp; r.bot = b; if (r.hunt) { b.state = 'ROAM'; b.path = null; }
+    return b;
+  }
+  streamTroops(force) {
+    const P = this.player, px = P.pos.x, pz = P.pos.z; let active = 0; for (const b of G.bots) if (b.alive) active++; let made = 0; const CAP = 18;
+    for (const r of this.recs) {
+      if (!r.alive) continue; const d = hyp(r.x - px, r.z - pz);
+      if (!r.bot) { if ((r.hunt && active < CAP + 8 || d < 58 && active < CAP) && made < (force ? 3 : 1)) { this.makeBot(r); active++; made++; } }
+      else if (r.bot.alive && !r.hunt && d > 105 && r.bot.state !== 'COMBAT' && G.t - r.bot.seenT > 6) { r.x = r.bot.x; r.z = r.bot.z; r.hp = r.bot.hp; r.bot.detach(); const k = G.bots.indexOf(r.bot); if (k >= 0) G.bots.splice(k, 1); r.bot = null; active--; }
+    }
+    for (let i = G.bots.length - 1; i >= 0; i--) { const b = G.bots[i]; if (!b.alive && b.deadT > 2.6) { if (b.rec) b.rec.bot = null; b.detach(); G.bots.splice(i, 1); } }
+  }
+  onSpotted(bot) { if (G.t - this.alarm < 4) return; this.alarm = G.t; const P = this.player; for (const o of G.bots) { if (o === bot || !o.alive || o.state === 'COMBAT') continue; if (hyp(o.x - bot.x, o.z - bot.z) < 24) { o.hear(P.pos.x, P.pos.z); } } }
+  onBotDown(bot, by, head) { const rec = bot.rec; super.onBotDown(bot, by, head); bot.respawnAt = 0; if (rec) { rec.alive = false; rec.bot = null; this.kills.all++; this.kills[rec.tag] = (this.kills[rec.tag] || 0) + 1; } }
+  checkEnd() {}
+  noise(x, z, r, src, srcBot) { super.noise(x, z, r * 0.6, src, srcBot); }
+  remaining(tag) { let n = 0; for (const r of this.recs) if (r.alive && (!tag || r.tag === tag)) n++; return n; }
+  spawnWaves(list) {
+    for (const w of list) { if (w.delay) { this.pending.push({ t: G.t + w.delay, w }); continue; } this.spawnWave(w); }
+  }
+  spawnWave(w) {
+    const R = Math.random; let n = 0; for (let k = 0; k < w.n; k++) { const at = w.at[k % w.at.length], x = at.x + (R() - 0.5) * 8, z = at.z + (R() - 0.5) * 8; if (!navFree(x, z)) continue; this.recs.push({ x, z, arch: armyPick(R, w.tier), tag: w.tag || 'wave', post: null, hunt: true, i: 500 + this.recs.length, alive: true, bot: null, hp: null }); n++; }
+    if (n) G.hud.say('REINFORCEMENTS!');
+  }
+  /* ----------------------------- objectives ------------------------------- */
+  beginObjective(i) {
+    this.objI = i; const o = this.M.objs[i]; if (!o) { this.winMission(); return; }
+    this.obj = Object.assign({}, o, { sites: o.sites ? o.sites.map((s) => ({ ...s, done: false })) : null }); this.zoneT = 0; this.chan = null; this.clearBeacons(); this.makeBeacons();
+    if (o.onStart) this.spawnWaves(o.onStart); G.hud.banner('OBJECTIVE ' + (i + 1) + '/' + this.M.objs.length, o.label); G.snd.ui('go');
+  }
+  completeObjective() {
+    const o = this.obj; if (!o) return; G.hud.haptic([40, 40, 80]); G.snd.streak();
+    if (o.act === 'plant') { this.fuse = o.fuse || 90; this.planted = o.sites.map((s) => ({ x: s.x, z: s.z, y: s.y })); G.hud.banner('BOMB ARMED', 'Detonation in ' + this.fuse + ' seconds — GET OUT!'); }
+    if (o.onDone) this.spawnWaves(o.onDone); const P = this.player; if (P.alive && !P.veh && this.objI + 1 < this.M.objs.length && !this.fuse) this.checkpoint = { x: P.pos.x, z: P.pos.z, yaw: P.yaw, y: P.pos.y };
+    this.beginObjective(this.objI + 1);
+  }
+  makeBeacons() {
+    const o = this.obj; if (!o) return; const mk = (x, z, y, r, col) => { const g = new THREE.Group(), beam = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.12 + 0.35, r * 0.12 + 0.35, 60, 12, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide })); beam.position.y = 30;
+      const ring = new THREE.Mesh(new THREE.RingGeometry(r * 0.88, r, 40), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide })); ring.rotation.x = -Math.PI / 2; ring.position.y = 0.08; g.add(beam, ring); g.position.set(x, y, z); G.scene.add(g); this.beacons.push({ g, x, z, ring, beam }); };
+    if (o.t === 'use') for (const s of o.sites) mk(s.x, s.z, s.y !== undefined ? s.y : groundAt(s.x, s.z, 0.5, 3), 1.8, o.act === 'plant' ? 0xff5a3a : o.act === 'free' ? 0x5ad0ff : 0xffd23a);
+    else if (o.t === 'zone') mk(o.at.x, o.at.z, o.y !== undefined ? o.y : (o.at.y !== undefined ? o.at.y : groundAt(o.at.x, o.at.z, 0.5, 3)), o.r, 0x5dff8a);
+  }
+  clearBeacons() { for (const b of this.beacons) { G.scene.remove(b.g); b.g.traverse((m) => { if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); }); } this.beacons = []; }
+  makeHostage(h, i) {
+    let rig = null; try { const look = Object.assign({}, lookOf(null), { hat: 'none', face: 'none', shirt: '#e0701c', shirtStyle: 'tee', pants: '#e0701c', vest: false, camo: 'none', comms: false }); rig = new Puppet(look, { height: 1.7 }); rig.root.position.set(h.x + 0.9, groundAt(h.x, h.z, 0.4, 3), h.z + 0.9); rig.root.rotation.y = Math.random() * 6; rig.update(0.016); G.scene.add(rig.root); } catch (e) { rig = null; }
+    return { h, rig, freed: false, t: 0 };
+  }
+  siteNear(P) {
+    const o = this.obj; if (!o || o.t !== 'use' || !P.alive || P.veh) return null; let best = null, bd = 3.6;
+    for (const s of o.sites) { if (s.done) continue; const d = hyp(s.x - P.pos.x, s.z - P.pos.z); if (d < bd && (s.y === undefined || Math.abs(s.y - P.pos.y) < 3) && Math.abs(P.pos.y - groundAt(s.x, s.z, 0.5, P.pos.y + 0.5)) < 3.2) { bd = d; best = s; } } return best;
+  }
+  updateObjective(dt) {
+    const o = this.obj, P = this.player; if (!o) return;
+    if (o.t === 'kill') { const v = o.tag ? (this.kills[o.tag] || 0) : this.kills.all; o.prog = Math.min(o.n, v); if (v >= o.n) this.completeObjective(); return; }
+    if (o.t === 'use') {
+      if (this.chan) { const c = this.chan, s = c.s, d = hyp(s.x - P.pos.x, s.z - P.pos.z); if (!P.alive || d > 4.2 || P.veh) { this.chan = null; G.hud.say('INTERRUPTED'); } else { c.t += dt; if (c.t >= o.hold) { s.done = true; this.chan = null; this.onSiteDone(o, s); if (o.sites.every((q) => q.done)) { this.completeObjective(); return; } } } }
+      o.prog = o.sites.filter((s) => s.done).length; return;
+    }
+    if (o.t === 'zone') {
+      const a = o.at, inZ = P.alive && hyp(P.pos.x - a.x, P.pos.z - a.z) < o.r && (o.y === undefined || Math.abs(P.pos.y - o.y) < 3.5) && (!o.veh || !!P.veh);
+      if (inZ) { this.zoneT += dt; if (this.zoneT >= (o.hold || 0.05)) { this.completeObjective(); return; } } else this.zoneT = Math.max(0, this.zoneT - dt * 0.5);
+      o.prog = this.zoneT;
+    }
+  }
+  onSiteDone(o, s) {
+    G.snd.ui('go'); G.hud.haptic([30, 30, 30]); const names = { plant: 'CHARGE PLANTED', sabotage: 'PUMP DISABLED', free: 'HOSTAGE FREED', intel: 'DATA SECURED' }; G.hud.banner(names[o.act] || 'DONE', s.name || '');
+    if (o.act === 'plant') { const y = s.y !== undefined ? s.y : groundAt(s.x, s.z, 0.5, 3), g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.4, 0.55), new THREE.MeshStandardMaterial({ color: 0x2a2f2a, roughness: 0.6, metalness: 0.4 }))); const led = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.16), new THREE.MeshBasicMaterial({ color: 0xff2a1a })); led.position.set(0.2, 0.24, 0); g.add(led); g.position.set(s.x, y + 0.2, s.z); G.scene.add(g); this.bombFx.push({ g, led }); }
+    if (o.act === 'free') { const hf = this.hostageFx.find((q) => !q.freed && q.h.x === s.x && q.h.z === s.z); if (hf) hf.freed = true; }
+  }
+  tryUse() {
+    if (!IN.use || !this.player.alive) return; const s = this.siteNear(this.player); if (!s || this.chan) return; IN.use = false; this.chan = { s, t: 0 }; G.snd.ui('tap'); G.hud.say(this.obj.act === 'plant' ? 'PLANTING…' : this.obj.act === 'free' ? 'CUTTING BONDS…' : 'WORKING…');
+  }
+  /* ------------------------------ life cycle ------------------------------- */
+  onPlayerDown(by, kind) {
+    const P = this.player; this.deaths++; this.lives--; if (by && by.kills !== undefined) by.kills++; this.feedPush(by ? by.name : 'The blast', 'You', false, 'red', this.weaponOf(by)); G.hud.deathBanner(by ? by.name : null, kind); if (this.chan) this.chan = null;
+    if (kind === 'blast' || this.lives <= 0) { this.respawnAt = 0; setTimeout(() => this.finish(false, kind === 'blast' ? 'You were caught in the blast.' : 'Out of lives.'), 1800); this.running = false; return; }
+    this.respawnAt = G.t + 3.2; G.hud.banner('LIVES LEFT: ' + this.lives, 'Respawning at the last checkpoint');
+  }
+  detonate(success) {
+    const pts = this.planted.length ? this.planted : []; pts.forEach((p, i) => setTimeout(() => { if (!G.match || G.match !== this) return; const pos = V3(p.x, (p.y || 0) + 1.5, p.z); G.fx.explosion(pos, 3); G.snd.explosion({ x: pos.x, y: pos.y, z: pos.z }); G.fx.shake = 1.4; }, i * 350 + 100));
+    if (!success) { const P = this.player; for (const p of pts) if (P.alive && hyp(P.pos.x - p.x, P.pos.z - p.z) < 48) { P.hurt(9999, null, 'blast'); break; } }
+  }
+  winMission() { if (this.over || this.finale > 0) return; this.finale = this.fuse !== null ? 2.8 : 0.4; this.running = true; if (this.fuse !== null) { this.detonate(true); G.hud.banner('BOOM', 'Target destroyed'); } this.fuse = null; }
+  failMission(why) { if (this.over) return; if (this.fuse !== null && this.fuse <= 0) this.detonate(false); this.running = false; setTimeout(() => this.finish(false, why), this.fuse !== null ? 1600 : 200); this.over = true; }
+  end() { if (this.over) return; this.over = true; this.running = false; this.finish(false, 'Time ran out.'); }
+  finish(win, why) {
+    if (this.over && this.done) return; this.over = true; this.done = true; this.running = false; const P = this.player, s = P.stats, secs = Math.round(G.t - this.t0), pr = G.profile; let xp = 0, next = false;
+    if (win) { xp = 400 + this.def.id * 150 + s.kills * 10 - this.deaths * 40; xp = Math.max(100, xp); pr.xp += xp; const st = pr.story || (pr.story = { done: [], best: {} }); if (!st.done.includes(this.def.id)) st.done.push(this.def.id); if (!st.best[this.def.id] || secs < st.best[this.def.id]) st.best[this.def.id] = secs; pr.kills += s.kills; pr.deaths += s.deaths; next = this.def.id < MISSIONS.length; pr.storySel = next ? this.def.id + 1 : this.def.id; saveProfile(); }
+    showStoryEnd({ win, why, xp, secs, kills: s.kills, deaths: this.deaths, head: s.head, def: this.def, next });
+  }
+  update(dt) {
+    const P = this.player;
+    if (this.running || this.finale > 0) { this.tryUse(); }
+    if (this.running) { this.time = Math.max(0, this.time - dt); if (this.time <= 0) { this.end(); return; } }
+    P.update(dt); for (const b of G.bots) b.update(dt);
+    if (!P.alive && this.running && G.t > this.respawnAt && this.respawnAt > 0) { this.respawnAt = 0; this.spawnPlayer(); }
+    this.updateNades(dt); this.updateGunship(dt); this.uavT = Math.max(0, this.uavT - dt);
+    for (let i = this.boxes.length - 1; i >= 0; i--) { const b = this.boxes[i]; b.update(dt); if (P.alive && Math.abs(P.pos.y - b.y) < 2 && hyp(P.pos.x - b.x, P.pos.z - b.z) < 1.5) { P.addAmmo(); b.dispose(); this.boxes.splice(i, 1); continue; } if (b.life <= 0) { b.dispose(); this.boxes.splice(i, 1); } }
+    for (const s of this.supply) { s.cd = Math.max(0, s.cd - dt); if (s.cd <= 0 && P.alive && Math.abs(P.pos.y - s.y) < 2 && hyp(P.pos.x - s.x, P.pos.z - s.z) < 1.4) { P.addAmmo(0.8); s.cd = 40; } }
+    this.enemyInSight = false; for (const b of G.bots) if (b.alive && b.root.visible) { const d = hyp(b.x - P.pos.x, b.z - P.pos.z); if (d < 45 && losClear(G.camera.position.x, G.camera.position.y, G.camera.position.z, b.x, b.y + 1.3, b.z)) { this.enemyInSight = true; break; } }
+    for (const f of this.feed) f.t -= dt; if (this.feed.length && this.feed[this.feed.length - 1].t <= 0) { this.feed.pop(); G.hud.feed(this.feed); }
+    updateSun(P.pos.x, P.pos.z);
+    // story logic
+    this.strT -= dt; if (this.strT <= 0) { this.strT = 0.25; this.streamTroops(false); }
+    for (let i = this.pending.length - 1; i >= 0; i--) if (G.t >= this.pending[i].t) { this.spawnWave(this.pending[i].w); this.pending.splice(i, 1); }
+    if (this.running) {
+      if (!this.landed && !P.chute && P.alive) { this.landed = true; G.hud.banner('TOUCHDOWN', 'Find a way inside'); }
+      this.updateObjective(dt); this.updateCheckpoints(P);
+      if (this.fuse !== null) { this.fuse -= dt; if (this.fuse <= 0) { this.fuse = 0; this.detonate(false); this.failMission('The bomb went off before you escaped.'); } }
+    }
+    if (this.finale > 0) { this.finale -= dt; if (this.finale <= 0) { this.running = false; this.finish(true); } }
+    for (const b of this.beacons) { const k = 0.5 + Math.sin(G.t * 4) * 0.5; b.beam.material.opacity = 0.18 + k * 0.2; b.ring.material.opacity = 0.35 + k * 0.4; }
+    for (const b of this.bombFx) b.led.visible = Math.sin(G.t * (this.fuse !== null && this.fuse < 20 ? 14 : 5)) > 0;
+    for (const h of this.hostageFx) { if (!h.rig) continue; h.rig.update(dt); if (h.freed) { h.t += dt; h.rig.root.position.y += dt * 0.0; if (h.t > 2.4) { h.rig.root.visible = false; } } }
+  }
+  updateCheckpoints(P) { if (!P.alive) return; for (const c of this.M.cps) { if (c === this.cp) continue; if (hyp(P.pos.x - c.x, P.pos.z - c.z) < c.r && Math.abs(P.pos.y - groundAt(c.x, c.z, 0.5, P.pos.y + 0.5)) < 2.5) { this.cp = c; this.checkpoint = { x: c.x, z: c.z, yaw: P.yaw }; P.hp = P.maxHp; P.addAmmo(0.6); G.hud.banner('CHECKPOINT', c.name + ' · health restored'); G.snd.ui('go'); } } }
+  /* -------------------------------- hud ----------------------------------- */
+  mapMarks(x, s) {
+    const o = this.obj; if (o) { if (o.t === 'use') for (const q of o.sites) { x.fillStyle = q.done ? '#7dff9a' : '#ffd23a'; x.save(); x.translate(q.x * s, q.z * s); x.rotate(0.785); x.fillRect(-3.4, -3.4, 6.8, 6.8); x.restore(); } else if (o.t === 'zone') { x.strokeStyle = '#5dff8a'; x.lineWidth = 2; x.beginPath(); x.arc(o.at.x * s, o.at.z * s, Math.max(5, o.r * s), 0, 6.283); x.stroke(); } }
+    x.fillStyle = '#ff4030'; for (const p of this.planted) x.fillRect(p.x * s - 3, p.z * s - 3, 6, 6);
+  }
+  target() {
+    const o = this.obj, P = this.player; if (!o) return null; if (o.t === 'zone') return { x: o.at.x, z: o.at.z };
+    if (o.t === 'use') { let b = null, bd = 1e9; for (const s of o.sites) { if (s.done) continue; const d = hyp(s.x - P.pos.x, s.z - P.pos.z); if (d < bd) { bd = d; b = s; } } return b; }
+    let b = null, bd = 1e9; for (const r of this.recs) { if (!r.alive || (o.tag && r.tag !== o.tag)) continue; const d = hyp(r.x - P.pos.x, r.z - P.pos.z); if (d < bd) { bd = d; b = r; } } return b;
+  }
+  hudUpdate(dt) {
+    const E = this._e || (this._e = { p: document.getElementById('story'), n: document.getElementById('st-name'), o: document.getElementById('st-obj'), g: document.getElementById('st-prog'), a: document.getElementById('st-arrow'), d: document.getElementById('st-dist'), f: document.getElementById('st-fuse'), bar: document.getElementById('st-bar'), pr: document.getElementById('st-prompt'), ch: document.getElementById('chute'), btn: document.getElementById('b-car') });
+    if (!E.p) return; const P = this.player, o = this.obj; E.p.classList.add('on'); document.body.classList.add('story');
+    const gb = document.getElementById('score-b'), gr = document.getElementById('score-r'); if (gb) gb.textContent = '♥' + this.lives; if (gr) gr.textContent = this.remaining('troop') + this.remaining('boss') + this.remaining('general') + this.remaining('yard') + this.remaining('bridge');
+    E.n.textContent = 'MISSION ' + this.def.id + ' · ' + this.def.name;
+    if (o) {
+      E.o.textContent = o.label; let pr = ''; if (o.t === 'kill') pr = (o.prog || 0) + ' / ' + o.n; else if (o.t === 'use') pr = (o.prog || 0) + ' / ' + o.sites.length; else if (o.hold) pr = Math.floor(this.zoneT) + ' / ' + o.hold + ' s'; E.g.textContent = pr;
+      const t = this.target(); if (t && P.alive) { const dx = t.x - P.pos.x, dz = t.z - P.pos.z, fx = -Math.sin(P.yaw), fz = -Math.cos(P.yaw), rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw), ang = Math.atan2(dx * rx + dz * rz, dx * fx + dz * fz); E.a.style.transform = 'rotate(' + (ang * 57.3).toFixed(0) + 'deg)'; E.d.textContent = Math.round(hyp(dx, dz)) + ' m'; E.a.style.visibility = 'visible'; } else { E.a.style.visibility = 'hidden'; E.d.textContent = ''; }
+    }
+    if (this.fuse !== null) { const f = Math.ceil(this.fuse); E.f.textContent = 'BOMB  ' + Math.floor(f / 60) + ':' + String(f % 60).padStart(2, '0'); E.f.classList.add('on'); E.f.classList.toggle('hot', f <= 20); } else E.f.classList.remove('on');
+    const near = this.siteNear(P); let bar = 0, prompt = '';
+    if (this.chan) { bar = this.chan.t / o.hold; prompt = o.act === 'plant' ? 'PLANTING…' : o.act === 'free' ? 'FREEING…' : 'WORKING…'; } else if (near) { prompt = (TOUCH ? 'TAP ' : 'E — ') + (o.act === 'plant' ? 'PLANT BOMB' : o.act === 'free' ? 'FREE HOSTAGE' : o.act === 'sabotage' ? 'SABOTAGE' : 'HACK TERMINAL'); }
+    else if (o && o.t === 'zone' && o.hold && this.zoneT > 0) { bar = this.zoneT / o.hold; prompt = 'HOLD THE POSITION'; }
+    E.pr.textContent = prompt; E.pr.classList.toggle('on', !!prompt); E.bar.style.width = (clamp(bar, 0, 1) * 100).toFixed(0) + '%'; E.bar.parentElement.classList.toggle('on', bar > 0);
+    if (E.btn) { if (near || this.chan) { E.btn.classList.add('on'); this._btn = true; if (E.btn.firstElementChild) E.btn.firstElementChild.textContent = near ? 'USE' : '…'; } else if (this._btn) { this._btn = false; if (!nearestVehicle(P)) E.btn.classList.remove('on'); } }
+    E.ch.classList.toggle('on', !!P.chute && P.alive); if (P.chute) E.ch.firstElementChild.textContent = 'ALT ' + Math.max(0, Math.round(P.pos.y - groundAt(P.pos.x, P.pos.z, 0.4, P.pos.y))) + ' m';
+  }
+  dispose() {
+    super.dispose(); this.clearBeacons(); for (const b of this.bombFx) G.scene.remove(b.g); this.bombFx = []; for (const h of this.hostageFx) if (h.rig) G.scene.remove(h.rig.root); this.hostageFx = []; for (const b of G.bots) if (b.detach) b.detach(); G.bots = [];
+    G.profile.diff = this.diff0; document.body.classList.remove('story'); const p = document.getElementById('story'); if (p) p.classList.remove('on'); const f = document.getElementById('st-fuse'); if (f) f.classList.remove('on'); const c = document.getElementById('chute'); if (c) c.classList.remove('on'); const pr = document.getElementById('st-prompt'); if (pr) pr.classList.remove('on');
+    const btn = document.getElementById('b-car'); if (btn && this._btn) btn.classList.remove('on');
+  }
+}
+function showStoryEnd(r) {
+  G.state = 'end'; G.hud.resetInput(); try { document.exitPointerLock(); } catch {} G.snd.streak(); G.hud.haptic([60, 40, 60, 40, 120]);
+  const t = Math.floor(r.secs / 60) + ':' + String(r.secs % 60).padStart(2, '0'), m = document.getElementById('modal'); m.dataset.ctx = 'end';
+  openModal(`<div class="endhead ${r.win ? 'win' : 'lose'}"><small>MISSION ${r.def.id} · ${r.def.name}</small><h1>${r.win ? 'MISSION COMPLETE' : 'MISSION FAILED'}</h1>${r.win ? '' : `<div class="sc">${r.why || ''}</div>`}</div><div class="stat4"><div><b>${r.kills}</b><span>Kills</span></div><div><b>${r.deaths}</b><span>Deaths</span></div><div><b>${t}</b><span>Time</span></div><div><b>${r.win ? '+' + r.xp : '—'}</b><span>XP</span></div></div><div class="menu">${r.win && r.next ? `<button class="btn pri" data-act="next" data-id="${r.def.id + 1}">Next mission</button>` : ''}${r.win && !r.next ? '<div class="sc">CAMPAIGN COMPLETE — you finished Dead Metro.</div>' : ''}<button class="btn ${r.win ? '' : 'pri'}" data-act="again">${r.win ? 'Replay' : 'Retry'}</button><button class="btn" data-act="lobby">Menu</button></div>`, 'end');
+}
 /* ============================ HUD + INPUT ================================= */
 const MM = { img: null, S: 2, R: 52 };
 function buildMinimapImage() {
   const S = MM.S, size = CFG.HALF * 2 * S, c = cv(0, size, size), x = c.getContext('2d'); x.fillStyle = '#20262b'; x.fillRect(0, 0, size, size);
-  const P = (v) => (v + CFG.HALF) * S; x.fillStyle = '#343b42'; for (const r of [-42, 42]) { x.fillRect(0, P(r - 10), size, 20 * S); x.fillRect(P(r - 10), 0, 20 * S, size); }
-  x.fillStyle = '#2b3238'; for (const bx of [-84, 0, 84]) for (const bz of [-84, 0, 84]) x.fillRect(P(bx - 32), P(bz - 32), 64 * S, 64 * S);
+  const P = (v) => (v + CFG.HALF) * S; if (!G.storyLive) { x.fillStyle = '#343b42'; for (const r of [-42, 42]) { x.fillRect(0, P(r - 10), size, 20 * S); x.fillRect(P(r - 10), 0, 20 * S, size); }
+  x.fillStyle = '#2b3238'; for (const bx of [-84, 0, 84]) for (const bz of [-84, 0, 84]) x.fillRect(P(bx - 32), P(bz - 32), 64 * S, 64 * S); }
   for (const b of COL) { if (b.y0 > 4 || b.y1 - b.y0 < 0.3) continue; const tall = b.y1 > 2.2; x.fillStyle = b.car ? '#3f474f' : b.ship ? '#7a5a3a' : tall ? '#7c8895' : '#515b64'; x.fillRect(P(b.x0), P(b.z0), Math.max(1, (b.x1 - b.x0) * S), Math.max(1, (b.z1 - b.z0) * S)); }
   MM.img = c;
 }
@@ -2292,14 +2972,16 @@ class HUD {
     if (!P.alive) { const r = document.getElementById('rsp'); if (r) r.textContent = m.respawnAt > 0 ? 'Respawning in ' + Math.max(0, Math.ceil(m.respawnAt - G.t)) : ''; }
     // fps
     if (G.settings.showFps) { this.fpsAcc += dt; this.fpsN++; if (this.fpsAcc > 0.5) { E.fps.textContent = Math.round(this.fpsN / this.fpsAcc) + ' fps'; this.fpsAcc = 0; this.fpsN = 0; } E.fps.style.display = ''; } else E.fps.style.display = 'none';
+    if (m.story) m.hudUpdate(dt);
     this.drawMinimap(); this.drawOverlay(dt);
   }
   drawMinimap() {
     const x = this.mmx, P = G.player, m = G.match, W = 200, s = W / 2 / MM.R; x.clearRect(0, 0, W, W); x.save(); x.beginPath(); x.arc(100, 100, 99, 0, 6.283); x.clip(); x.fillStyle = '#12171b'; x.fillRect(0, 0, W, W);
     x.translate(100, 100); x.rotate(P.yaw); x.translate(-P.pos.x * s, -P.pos.z * s); x.imageSmoothingEnabled = true; x.drawImage(MM.img, -CFG.HALF * s, -CFG.HALF * s, CFG.HALF * 2 * s, CFG.HALF * 2 * s);
+    if (m.story) m.mapMarks(x, s);
     for (const a of m.boxes) { x.fillStyle = '#ffd36a'; x.fillRect(a.x * s - 2.5, a.z * s - 2.5, 5, 5); }
     for (const v of G.vehicles) { x.save(); x.translate(v.x * s, v.z * s); x.rotate(-v.yaw); x.fillStyle = v.driver ? '#7dffb0' : '#e7b04a'; x.fillRect(-2.2, -3.6, 4.4, 7.2); x.restore(); }
-    for (const b of G.bots) { if (!b.alive) continue; const ally = m.mode.teams && b.team === 'blue', show = ally || b.pingT > 0 || m.uavT > 0; if (!show) continue; x.fillStyle = ally ? '#5aa2ff' : '#ff4d4d'; x.beginPath(); x.arc(b.x * s, b.z * s, 3.4, 0, 6.283); x.fill(); }
+    for (const b of G.bots) { if (!b.alive) continue; const ally = m.mode.teams && b.team === 'blue' && !m.story, show = ally || b.pingT > 0 || m.uavT > 0; if (!show) continue; x.fillStyle = ally ? '#5aa2ff' : '#ff4d4d'; x.beginPath(); x.arc(b.x * s, b.z * s, 3.4, 0, 6.283); x.fill(); }
     x.restore(); x.fillStyle = '#fff'; x.beginPath(); x.moveTo(100, 91); x.lineTo(95, 106); x.lineTo(100, 102); x.lineTo(105, 106); x.closePath(); x.fill(); x.strokeStyle = 'rgba(255,255,255,0.25)'; x.lineWidth = 2; x.beginPath(); x.arc(100, 100, 99, 0, 6.283); x.stroke();
   }
   drawOverlay(dt) {
@@ -2379,10 +3061,12 @@ function wCard(id, sel) { const w = WEAPONS[id]; return `<button class="wc ${sel
 function renderLobbyPane() {
   const p = G.profile, pane = document.getElementById('pane'), t = LOB.tab; let h = '';
   if (t === 'play') {
-    h += '<h3>Game mode</h3><div class="grid2">' + Object.entries(MODES).map(([id, m]) => `<button class="mc ${p.mode === id ? 'sel' : ''}" data-mode="${id}"><b>${m.name}</b><span>${m.desc}</span></button>`).join('') + '</div>';
-    h += '<h3>Enemy skill</h3><div class="seg">' + DIFFS.map((d, i) => `<button class="${p.diff === i ? 'sel' : ''}" data-diff="${i}">${d.name}</button>`).join('') + '</div>';
+    h += '<h3>Game mode</h3><div class="grid2">' + Object.entries(MODES).filter(([, m]) => !m.hidden).map(([id, m]) => `<button class="mc ${p.mode === id ? 'sel' : ''}" data-mode="${id}"><b>${m.name}</b><span>${m.desc}</span></button>`).join('') + '</div>';
+    h += '<h3>Enemy skill</h3><div class="seg">' + DIFFS.map((d, i) => d.hidden ? '' : `<button class="${p.diff === i ? 'sel' : ''}" data-diff="${i}">${d.name}</button>`).join('') + '</div>';
     h += `<h3>Map</h3><div class="mapcard"><b>DEAD METRO</b><span>A 232 m ruined city · central station · warehouses · garage · container port · crashed warships</span></div>`;
     h += `<div class="pstats"><div><b>${p.matches}</b><span>Matches</span></div><div><b>${p.wins}</b><span>Wins</span></div><div><b>${p.kills}</b><span>Kills</span></div><div><b>${p.deaths ? (p.kills / p.deaths).toFixed(2) : p.kills}</b><span>K/D</span></div></div>`;
+  } else if (t === 'story') {
+    h += storyPaneHTML();
   } else if (t === 'loadout') {
     h += '<h3>Primary</h3><div class="wgrid">' + SLOT_PRIMARY.map((id) => wCard(id, p.primary === id)).join('') + '</div><h3>Secondary</h3><div class="wgrid">' + SLOT_SECONDARY.map((id) => wCard(id, p.secondary === id)).join('') + '</div>';
   } else if (t === 'perks') {
@@ -2397,7 +3081,7 @@ function renderLobbyPane() {
 function bindLobby() {
   document.getElementById('pane').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return; const p = G.profile; G.snd.start(); G.snd.ui('tap');
-    if (b.dataset.mode) p.mode = b.dataset.mode; else if (b.dataset.diff) p.diff = +b.dataset.diff;
+    if (b.dataset.story) { if (!b.classList.contains('lock')) p.storySel = +b.dataset.story; } else if (b.dataset.mode) p.mode = b.dataset.mode; else if (b.dataset.diff) p.diff = +b.dataset.diff;
     else if (b.dataset.w) { const id = b.dataset.w; if (SLOT_PRIMARY.includes(id)) p.primary = id; else p.secondary = id; setLobbyGun(); }
     else if (b.dataset.perk) { const i = p.perks.indexOf(b.dataset.perk); if (i >= 0) p.perks.splice(i, 1); else if (p.perks.length < 3) p.perks.push(b.dataset.perk); else { p.perks.shift(); p.perks.push(b.dataset.perk); } }
     else if (b.dataset.equip) { const i = p.equip.indexOf(b.dataset.equip); if (i >= 0) p.equip.splice(i, 1); else { if (p.equip.length >= 2) p.equip.shift(); p.equip.push(b.dataset.equip); } }
@@ -2408,7 +3092,7 @@ function bindLobby() {
   });
   document.getElementById('pane').addEventListener('input', (e) => { if (e.target.id === 'nm') { G.profile.name = e.target.value.trim().slice(0, 14) || 'Operator'; saveProfile(); document.getElementById('pname').textContent = G.profile.name; } });
   $$('.tab').forEach((b) => b.addEventListener('click', () => { LOB.tab = b.dataset.tab; G.snd.start(); G.snd.ui('tap'); renderLobbyPane(); }));
-  document.getElementById('deploy').addEventListener('click', () => { G.snd.start(); G.snd.ui('go'); startMatch(); });
+  document.getElementById('deploy').addEventListener('click', () => { G.snd.start(); G.snd.ui('go'); if (LOB.tab === 'story') startStory(G.profile.storySel || 1); else startMatch(); });
 }
 /* ============================ MAIN / BOOTSTRAP ============================ */
 const PATROLS = [];
@@ -2437,7 +3121,7 @@ function bindModal() {
     const t = e.target, c = t.closest('[data-close]'); if (c || t === m) { e.preventDefault(); const was = m.dataset.ctx; closeModal(); if (was === 'pause') { /* back to pause menu */ } if (G.state === 'paused' && m.dataset.ctx !== 'pause-menu') {} return; }
     const q = t.closest('[data-q]'); if (q) { G.settings.quality = q.dataset.q; saveSettings(); $$('#qseg button').forEach((b) => b.classList.toggle('sel', b === q)); toast('Graphics apply after restart'); G.needReload = true; return; }
     const tg = t.closest('[data-t]'); if (tg) { const k = tg.dataset.t; G.settings[k] = !G.settings[k]; tg.classList.toggle('on', G.settings[k]); saveSettings(); return; }
-    const a = t.closest('[data-act]'); if (a) { e.preventDefault(); const act = a.dataset.act; if (act === 'resume') resumeGame(); else if (act === 'settings') { m.dataset.ctx = 'settings'; openModal(settingsHTML()); } else if (act === 'quit') exitToLobby(); else if (act === 'again') { closeModal(); startMatch(); } else if (act === 'lobby') exitToLobby(); }
+    const a = t.closest('[data-act]'); if (a) { e.preventDefault(); const act = a.dataset.act; if (act === 'resume') resumeGame(); else if (act === 'settings') { m.dataset.ctx = 'settings'; openModal(settingsHTML()); } else if (act === 'quit') exitToLobby(); else if (act === 'again') { closeModal(); startMatch(); } else if (act === 'next') { closeModal(); startStory(+a.dataset.id); } else if (act === 'lobby') exitToLobby(); }
   });
   m.addEventListener('input', (e) => { const k = e.target.dataset && e.target.dataset.k; if (!k) return; G.settings[k] = +e.target.value; e.target.nextElementSibling.textContent = e.target.value; saveSettings(); if (k === 'volume') G.snd.setVolume(+e.target.value); if (k === 'fov' && G.camera) { G.camera.fov = +e.target.value; G.camera.updateProjectionMatrix(); } });
 }
@@ -2451,10 +3135,10 @@ function showEnd(r) {
 function startMatch() {
   if (G.needReload) { location.reload(); return; }
   if (!G.player) G.player = new Player(); if (G.match) G.match.dispose(); G.fx.clear(); G.hud.resetInput(); closeModal();
-  document.getElementById('lobby').classList.add('hide'); document.body.classList.add('playing'); G.match = new Match(G.profile.mode, G.profile.diff); G.state = 'play'; G.match.start(); G.hud.show(true);
+  document.getElementById('lobby').classList.add('hide'); document.body.classList.add('playing'); G.match = G.storyMission ? new StoryMatch(G.storyMission) : new Match(G.profile.mode, G.profile.diff); G.state = 'play'; G.match.start(); G.hud.show(true);
   if (TOUCH) { try { const d = document.documentElement; if (d.requestFullscreen && !document.fullscreenElement) d.requestFullscreen().catch(() => {}); screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {}); } catch {} } else { try { document.getElementById('gl').requestPointerLock(); } catch {} }
 }
-function exitToLobby() { closeModal(); try { document.exitPointerLock(); } catch {} if (G.match) { G.match.dispose(); G.match = null; } G.fx.clear(); G.hud.show(false); G.hud.resetInput(); document.body.classList.remove('playing'); document.getElementById('lobby').classList.remove('hide'); G.state = 'lobby'; if (G.needReload) { location.reload(); return; } renderLobbyPane(); }
+function exitToLobby() { closeModal(); try { document.exitPointerLock(); } catch {} if (G.match) { G.match.dispose(); G.match = null; } storyLeave(); G.fx.clear(); G.hud.show(false); G.hud.resetInput(); document.body.classList.remove('playing'); document.getElementById('lobby').classList.remove('hide'); G.state = 'lobby'; if (G.needReload) { location.reload(); return; } renderLobbyPane(); }
 
 /* --------------------------------- loop ---------------------------------- */
 let lastT = 0, _ema = 0.016, _dynT = 0, _dynWait = 3;
