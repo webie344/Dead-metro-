@@ -59,12 +59,13 @@ v1.4: cars, realistic soldiers, new places
 - Soldiers rebuilt with tactical detail: ACH/tactical helmets with NVG mount, boonie, balaclava, gas mask, gaiter, skull mask, radio headset, plate carrier with mag pouches/radio/MOLLE, knee pads, cargo pockets, tall boots, gloves with fingers, beards, and camo (desert/woodland/urban/snow/night). Customise everything in the Operator tab (6 presets + Random).
 - Map grew from 232 m to 312 m: a desert yard rings the city with a refinery tower (climbable scaffold decks + gantry ramp), geodesic dome, water tower, armoured vehicle park, smokestacks and boiler house, hazard bunker, container fort with catwalk bridge, guard towers, dunes and dry brush. The ground is now sand coloured.
 
-v1.5: STORY MODE
-  Lobby > STORY tab: 10 very hard missions, each unlocked by finishing the one before.
-  1 Black Roof (parachute onto a military base roof, kill 30 troops, plant the bomb in the engine room, escape)
-  2 Dry Well (night oil depot, charges on 3 tanks, escape by vehicle)   3 Harbor Siege (free 5 hostages, kill the Harbour Master)
-  4 Glass Tower (roof drop, steal intel, kill the Colonel, extract from the roof)   5 Radar Ridge (3 radar bombs, hold the LZ)
-  6 Reactor Zero (shield troops, sabotage 4 pumps, arm the core)   7 Iron Convoy (destroy convoy, wire the bridge, drive across)
-  8 Prison Break (free 6 prisoners, kill both wardens)   9 Fortress Khan (3 powder stores, juggernauts)   10 Dead Metro (General Voss, 2 devices, evac train)
-  Enemies never respawn. You have limited lives (4 early, 3 late). Checkpoints heal you. Hold E / tap USE at glowing markers to plant, free, hack.
-  Enemy skill rises from Veteran to the hidden Elite and Mythic levels.
+v1.5 (Story Mode) was REMOVED in v1.6.
+
+v1.6: Mixamo characters
+- STORY MODE removed (tab, missions, HUD, code).
+- YOU are now the Mixamo "Ely" soldier. Enemies are Mixamo "Remy", each one re-tinted (skin, shirt/team colour, trousers, boots, hair) with helmets / masks / plate carriers / packs from their archetype, so no two look alike. Heavy / Juggernaut keep their size and bulk.
+- Real Mixamo animations: rifle idle, walk, run, walk/run backwards, strafe left/right (blended on one stride phase for 8-way movement), jump/fall, hit reaction, grenade toss. Crouch, slide, prone, dodge roll, dive and the 4 death falls are posed by code on the same skeleton. Two-hand gun IK is unchanged.
+- First person shows only Ely's real arms.
+- Assets: assets/skin/ (ely, remy, clips). If they fail to load the game falls back to the old built-in puppets.
+- Only the clips in use are shipped; the others you sent (firing, reload, turns, Strafing, Stepping Backward) can be added on request.
+- NOT tested on a GPU / phone: poses were checked with a software-skinning render and a 18,000-frame NaN fuzz test. Report anything that looks off (which character, which move).
