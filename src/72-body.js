@@ -28,7 +28,7 @@ function playerLook() { return lookOf(G.profile.look); }
 /* The player's own character (first-person arms + third-person body) */
 class Body {
   constructor() {
-    this.rig = new Puppet(playerLook(), { height: 1.78 }); this.root = this.rig.root; this.armR = { u: this.rig.j.uaR, l: this.rig.j.faR, w: this.rig.j.hR }; this.armL = { u: this.rig.j.uaL, l: this.rig.j.faL, w: this.rig.j.hL };
+    this.rig = makePuppet(playerLook(), { height: 1.78, model: 'ely' }); this.root = this.rig.root; this.armR = { u: this.rig.j.uaR, l: this.rig.j.faR, w: this.rig.j.hR }; this.armL = { u: this.rig.j.uaL, l: this.rig.j.faL, w: this.rig.j.hL };
     this.mode = null; this.guns = []; this.speed = 0; this._lk = 0;
   }
   setMode(mode) {
@@ -40,7 +40,7 @@ class Body {
   updateFP(dt, gun, w) {
     const r = this.rig, I = r.inp; I.sp = 0; I.fw = 0; I.rt = 0; I.crouch = I.prone = I.slide = I.air = I.sprint = false; r.update(dt);
     this.root.position.set(0, 0, 0); this.root.rotation.set(0, 0, 0); this.root.scale.setScalar(1); this.root.updateMatrixWorld(true);
-    r.j.head.getWorldPosition(_h); this.root.position.set(0.0 - _h.x, -0.03 - _h.y, -0.12 - _h.z);
+    (r.fpAnchor ? r.fpAnchor(_h) : r.j.head.getWorldPosition(_h)); this.root.position.set(0.0 - _h.x, -0.03 - _h.y, -0.12 - _h.z);
     this.root.updateMatrixWorld(true); gun.updateMatrix();
     const grip = V3(0.0, -0.03, 0.05).applyMatrix4(gun.matrix), fore = V3(0, -0.035, -w.len * 0.3).applyMatrix4(gun.matrix);
     solveArm(this.armR, grip, V3(0.6, -1, 0.3), 1); if (w.len > 0.3) solveArm(this.armL, fore, V3(-0.6, -1, 0.3), 1);

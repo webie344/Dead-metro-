@@ -14,7 +14,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 const CFG = {
-  VERSION: '1.5.0',
+  VERSION: '1.6.0',
   GUN_DIR: './assets/guns/', SHIP_DIR: './assets/ships/',
   HALF: 156,                 // playable area is 312 x 312 m (232 m dense city + 40 m desert yard all round)
   EYE: 1.64, EYE_CROUCH: 1.0, EYE_SLIDE: 0.8, HEIGHT: 1.8, RADIUS: 0.36, STEP: 0.56,
@@ -50,7 +50,7 @@ const G = {
 const DEFAULT_PROFILE = {
   name: 'Operator', xp: 0, kills: 0, deaths: 0, matches: 0, wins: 0,
   primary: 'ar1', secondary: 'pistol', perks: ['juggernaut', 'quickfix', 'scavenger'], equip: ['frag', 'medkit'],
-  camo: 0, mode: 'tdm', diff: 1, story: { done: [], best: {} }, storySel: 1,
+  camo: 0, mode: 'tdm', diff: 1,
   look: null,
 };
 const DEFAULT_SETTINGS = { quality: 'high', sens: 1, fov: 78, brightness: 1.05, volume: 0.9, haptics: true, invertY: false, autoFire: false, showFps: false };

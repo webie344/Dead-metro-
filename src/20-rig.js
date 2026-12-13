@@ -81,6 +81,7 @@ function buildHead(L, O) {
   const pb = new PB(), skin = L.skin, skinD = shade(skin, 0.82), skinL = shade(skin, 1.08), hairC = L.hairC, hc = L.hatC, hd = shade(hc, 0.66), hl = shade(hc, 1.18);
   const balac = L.hat === 'balaclava', fgear = L.face, hideEyes = fgear === 'shades' || fgear === 'goggles' || fgear === 'skull' || fgear === 'gas';
   const cover = balac ? hc : skin;
+  if (!O.accOnly) {
   // skull, jaw, chin, nose, ears
   pb.E(cover, 0, 0.012, 0.004, 0.1, 0.118, 0.108); pb.E(cover, 0, -0.058, -0.02, 0.086, 0.08, 0.088); pb.E(cover, 0, -0.1, -0.05, 0.045, 0.034, 0.04);
   if (!balac) {
@@ -107,6 +108,7 @@ function buildHead(L, O) {
   if (hs === 'afro') pb.E(hairC, 0, 0.065, 0.03, 0.17, 0.165, 0.17);
   if (hs === 'long') { pb.E(hairC, 0, -0.08, 0.098, 0.09, 0.18, 0.05); for (const s of [-1, 1]) pb.E(hairC, s * 0.096, -0.03, 0.03, 0.025, 0.11, 0.06); }
   if (hs === 'bun') pb.E(hairC, 0, 0.14, 0.05, 0.05, 0.05, 0.05);
+  }
   // headgear
   switch (L.hat) {
     case 'cap': pb.S(hc, 0, 0.03, 0, 0.113, 0.113, 0.12, 1.65, [-0.12, 0, 0]); pb.E(hc, 0, 0.045, -0.13, 0.085, 0.011, 0.075, [0.1, 0, 0]); pb.B(hd, 0, 0.115, -0.04, 0.02, 0.012, 0.02); break;
@@ -146,6 +148,7 @@ function buildHead(L, O) {
 function buildChest(L, O) {
   const pb = new PB(), b = O.bulk, sh = O.shirt, st = L.shirtStyle, dk = shade(sh, 0.62), lt = shade(sh, 1.15), cp = camoPal(L, O.teamC || O.teamShirt ? 'team' : 'abs', sh);
   const shc = (cp && !(O.teamC || O.teamShirt)) ? cp[0] : sh;
+  if (!O.accOnly) {
   pb.E(shc, 0, -0.05, 0, 0.168 * b, 0.17, 0.108 * b); pb.E(shc, 0, 0.2, -0.005, 0.208 * b, 0.248, 0.134 * b);
   for (const s of [-1, 1]) { pb.E(shc, s * 0.225 * b, 0.335, 0, 0.092 * b, 0.092, 0.092 * b); pb.E(shc, s * 0.11 * b, 0.4, 0.0, 0.1 * b, 0.05, 0.085 * b); }
   pb.Y(L.skin, 0, 0.445, 0, 0.052, 0.1, 0.052); pb.Y(shade(shc, 0.8), 0, 0.405, 0, 0.078, 0.05, 0.08);
@@ -154,6 +157,7 @@ function buildChest(L, O) {
   if (st === 'jacket') { pb.B(dk, 0, 0.18, -0.138 * b, 0.022, 0.5, 0.008); pb.B(dk, 0, 0.42, 0, 0.17, 0.05, 0.12); for (const s of [-1, 1]) pb.B(lt, s * 0.1 * b, 0.12, -0.14 * b, 0.07, 0.07, 0.012); }
   if (st === 'combat') { for (const s of [-1, 1]) { pb.B(shade(shc, 0.85), s * 0.1 * b, 0.2, -0.14 * b, 0.075, 0.075, 0.014); pb.B(dk, s * 0.1 * b, 0.235, -0.147 * b, 0.075, 0.016, 0.01); } pb.B(dk, 0, 0.4, -0.06, 0.15, 0.03, 0.08); }
   if (st === 'tee') pb.E(L.skin, 0, 0.385, -0.06, 0.07, 0.04, 0.05);
+  }
   if (L.vest) {
     const vc = O.vestC || L.vestC, vd = shade(vc, 0.68), vl = shade(vc, 1.18), mp = '#c9a24a';
     pb.E(vc, 0, 0.205, -0.01, 0.224 * b, 0.262, 0.15 * b);
@@ -338,7 +342,7 @@ class Puppet {
     const S = this.S, j = this.j, sc = this.sc; gun.scale.setScalar(GUN_AV * sc / (gun.userData.baseScale || 1));
     this.root.updateMatrixWorld(true); j.chest.getWorldPosition(_cw);
     const sy = Math.sin(yaw), cy = Math.cos(yaw), spr = S.spr * (1 - S.ads), ads = S.ads, pr = S.pr, rel = this.rel, rk = rel > 0 ? Math.sin(rel * PI) : 0;
-    const R = lerp(0.17, 0.05, ads) + 0.04 * spr, U = lerp(-0.15, 0.13, ads) - 0.19 * spr + 0.2 * pr * (1 - ads) - 0.05 * S.land, F = lerp(0.3, 0.43, ads) - 0.1 * spr - 0.07 * S.fire + 0.04 * S.sl;
+    const R = lerp(0.17, 0.05, ads) + 0.04 * spr, U = lerp(-0.15, 0.13, ads) - 0.19 * spr + 0.2 * pr * (1 - ads) - 0.05 * S.land + (this.gunDy || 0), F = lerp(0.3, 0.43, ads) - 0.1 * spr - 0.07 * S.fire + 0.04 * S.sl;
     // body-frame right = (cy,0,-sy); forward = (-sy,0,-cy)
     _off.set(cy * R - sy * F, U, -sy * R - cy * F).multiplyScalar(sc);
     if (this.rollQ && this.act && this.act.name === 'roll') _off.applyQuaternion(this.rollQ);

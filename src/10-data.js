@@ -29,7 +29,6 @@ const EQUIP = {
 const MODES = {
   tdm: { name: 'Team Deathmatch', desc: '6 v 6 across the ruined city. First team to 40.', limit: 40, time: 600, teams: true },
   ffa: { name: 'Free For All',    desc: 'Every bot for themselves. First to 25.',           limit: 25, time: 600, teams: false },
-  story: { name: 'Story Mode', desc: '', limit: 1e9, time: 99999, teams: true, hidden: true, story: true },
 };
 const DIFFS = [
   { name: 'Recruit', aim: 0.45, react: 0.85, dmg: 0.45, sight: 55 },

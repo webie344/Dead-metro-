@@ -25,7 +25,7 @@ function initLobby() {
 function lobbyResize() { if (!LOB.cam) return; const a = innerWidth / innerHeight; LOB.cam.aspect = a; LOB.cam.fov = a < 1.2 ? 52 : 36; LOB.cam.position.set(a < 1.2 ? 0.2 : 0.9, 1.45, a < 1.2 ? 5.6 : 4.3); LOB.cam.lookAt(0.2, 1.05, 0); LOB.cam.updateProjectionMatrix(); }
 function setLobbyAvatar() {
   if (LOB.avatar) { LOB.root.remove(LOB.avatar.root); LOB.avatar = null; }
-  const rig = new Puppet(lookOf(G.profile.look), { height: 1.78 }); const I = rig.inp; I.sp = 0; I.fw = 0; I.rt = 0; rig.update(0.016);
+  const rig = makePuppet(lookOf(G.profile.look), { height: 1.78, model: 'ely' }); const I = rig.inp; I.sp = 0; I.fw = 0; I.rt = 0; rig.update(0.016);
   const av = { root: rig.root, rig, hand: rig.handBone('r'), update: (dt) => { rig.update(dt); } };
   LOB.root.add(av.root); LOB.avatar = av; setLobbyGun();
 }
@@ -67,8 +67,6 @@ function renderLobbyPane() {
     h += '<h3>Enemy skill</h3><div class="seg">' + DIFFS.map((d, i) => d.hidden ? '' : `<button class="${p.diff === i ? 'sel' : ''}" data-diff="${i}">${d.name}</button>`).join('') + '</div>';
     h += `<h3>Map</h3><div class="mapcard"><b>DEAD METRO</b><span>A 232 m ruined city · central station · warehouses · garage · container port · crashed warships</span></div>`;
     h += `<div class="pstats"><div><b>${p.matches}</b><span>Matches</span></div><div><b>${p.wins}</b><span>Wins</span></div><div><b>${p.kills}</b><span>Kills</span></div><div><b>${p.deaths ? (p.kills / p.deaths).toFixed(2) : p.kills}</b><span>K/D</span></div></div>`;
-  } else if (t === 'story') {
-    h += storyPaneHTML();
   } else if (t === 'loadout') {
     h += '<h3>Primary</h3><div class="wgrid">' + SLOT_PRIMARY.map((id) => wCard(id, p.primary === id)).join('') + '</div><h3>Secondary</h3><div class="wgrid">' + SLOT_SECONDARY.map((id) => wCard(id, p.secondary === id)).join('') + '</div>';
   } else if (t === 'perks') {
@@ -83,7 +81,7 @@ function renderLobbyPane() {
 function bindLobby() {
   document.getElementById('pane').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return; const p = G.profile; G.snd.start(); G.snd.ui('tap');
-    if (b.dataset.story) { if (!b.classList.contains('lock')) p.storySel = +b.dataset.story; } else if (b.dataset.mode) p.mode = b.dataset.mode; else if (b.dataset.diff) p.diff = +b.dataset.diff;
+    if (b.dataset.mode) p.mode = b.dataset.mode; else if (b.dataset.diff) p.diff = +b.dataset.diff;
     else if (b.dataset.w) { const id = b.dataset.w; if (SLOT_PRIMARY.includes(id)) p.primary = id; else p.secondary = id; setLobbyGun(); }
     else if (b.dataset.perk) { const i = p.perks.indexOf(b.dataset.perk); if (i >= 0) p.perks.splice(i, 1); else if (p.perks.length < 3) p.perks.push(b.dataset.perk); else { p.perks.shift(); p.perks.push(b.dataset.perk); } }
     else if (b.dataset.equip) { const i = p.equip.indexOf(b.dataset.equip); if (i >= 0) p.equip.splice(i, 1); else { if (p.equip.length >= 2) p.equip.shift(); p.equip.push(b.dataset.equip); } }
@@ -94,5 +92,5 @@ function bindLobby() {
   });
   document.getElementById('pane').addEventListener('input', (e) => { if (e.target.id === 'nm') { G.profile.name = e.target.value.trim().slice(0, 14) || 'Operator'; saveProfile(); document.getElementById('pname').textContent = G.profile.name; } });
   $$('.tab').forEach((b) => b.addEventListener('click', () => { LOB.tab = b.dataset.tab; G.snd.start(); G.snd.ui('tap'); renderLobbyPane(); }));
-  document.getElementById('deploy').addEventListener('click', () => { G.snd.start(); G.snd.ui('go'); if (LOB.tab === 'story') startStory(G.profile.storySel || 1); else startMatch(); });
+  document.getElementById('deploy').addEventListener('click', () => { G.snd.start(); G.snd.ui('go'); startMatch(); });
 }

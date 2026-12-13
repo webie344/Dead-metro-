@@ -2,7 +2,7 @@
 const MM = { img: null, S: 2, R: 52 };
 function buildMinimapImage() {
   const S = MM.S, size = CFG.HALF * 2 * S, c = cv(0, size, size), x = c.getContext('2d'); x.fillStyle = '#20262b'; x.fillRect(0, 0, size, size);
-  const P = (v) => (v + CFG.HALF) * S; if (!G.storyLive) { x.fillStyle = '#343b42'; for (const r of [-42, 42]) { x.fillRect(0, P(r - 10), size, 20 * S); x.fillRect(P(r - 10), 0, 20 * S, size); }
+  const P = (v) => (v + CFG.HALF) * S; { x.fillStyle = '#343b42'; for (const r of [-42, 42]) { x.fillRect(0, P(r - 10), size, 20 * S); x.fillRect(P(r - 10), 0, 20 * S, size); }
   x.fillStyle = '#2b3238'; for (const bx of [-84, 0, 84]) for (const bz of [-84, 0, 84]) x.fillRect(P(bx - 32), P(bz - 32), 64 * S, 64 * S); }
   for (const b of COL) { if (b.y0 > 4 || b.y1 - b.y0 < 0.3) continue; const tall = b.y1 > 2.2; x.fillStyle = b.car ? '#3f474f' : b.ship ? '#7a5a3a' : tall ? '#7c8895' : '#515b64'; x.fillRect(P(b.x0), P(b.z0), Math.max(1, (b.x1 - b.x0) * S), Math.max(1, (b.z1 - b.z0) * S)); }
   MM.img = c;
@@ -74,16 +74,14 @@ class HUD {
     if (!P.alive) { const r = document.getElementById('rsp'); if (r) r.textContent = m.respawnAt > 0 ? 'Respawning in ' + Math.max(0, Math.ceil(m.respawnAt - G.t)) : ''; }
     // fps
     if (G.settings.showFps) { this.fpsAcc += dt; this.fpsN++; if (this.fpsAcc > 0.5) { E.fps.textContent = Math.round(this.fpsN / this.fpsAcc) + ' fps'; this.fpsAcc = 0; this.fpsN = 0; } E.fps.style.display = ''; } else E.fps.style.display = 'none';
-    if (m.story) m.hudUpdate(dt);
     this.drawMinimap(); this.drawOverlay(dt);
   }
   drawMinimap() {
     const x = this.mmx, P = G.player, m = G.match, W = 200, s = W / 2 / MM.R; x.clearRect(0, 0, W, W); x.save(); x.beginPath(); x.arc(100, 100, 99, 0, 6.283); x.clip(); x.fillStyle = '#12171b'; x.fillRect(0, 0, W, W);
     x.translate(100, 100); x.rotate(P.yaw); x.translate(-P.pos.x * s, -P.pos.z * s); x.imageSmoothingEnabled = true; x.drawImage(MM.img, -CFG.HALF * s, -CFG.HALF * s, CFG.HALF * 2 * s, CFG.HALF * 2 * s);
-    if (m.story) m.mapMarks(x, s);
     for (const a of m.boxes) { x.fillStyle = '#ffd36a'; x.fillRect(a.x * s - 2.5, a.z * s - 2.5, 5, 5); }
     for (const v of G.vehicles) { x.save(); x.translate(v.x * s, v.z * s); x.rotate(-v.yaw); x.fillStyle = v.driver ? '#7dffb0' : '#e7b04a'; x.fillRect(-2.2, -3.6, 4.4, 7.2); x.restore(); }
-    for (const b of G.bots) { if (!b.alive) continue; const ally = m.mode.teams && b.team === 'blue' && !m.story, show = ally || b.pingT > 0 || m.uavT > 0; if (!show) continue; x.fillStyle = ally ? '#5aa2ff' : '#ff4d4d'; x.beginPath(); x.arc(b.x * s, b.z * s, 3.4, 0, 6.283); x.fill(); }
+    for (const b of G.bots) { if (!b.alive) continue; const ally = m.mode.teams && b.team === 'blue' , show = ally || b.pingT > 0 || m.uavT > 0; if (!show) continue; x.fillStyle = ally ? '#5aa2ff' : '#ff4d4d'; x.beginPath(); x.arc(b.x * s, b.z * s, 3.4, 0, 6.283); x.fill(); }
     x.restore(); x.fillStyle = '#fff'; x.beginPath(); x.moveTo(100, 91); x.lineTo(95, 106); x.lineTo(100, 102); x.lineTo(105, 106); x.closePath(); x.fill(); x.strokeStyle = 'rgba(255,255,255,0.25)'; x.lineWidth = 2; x.beginPath(); x.arc(100, 100, 99, 0, 6.283); x.stroke();
   }
   drawOverlay(dt) {

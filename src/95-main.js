@@ -25,7 +25,7 @@ function bindModal() {
     const t = e.target, c = t.closest('[data-close]'); if (c || t === m) { e.preventDefault(); const was = m.dataset.ctx; closeModal(); if (was === 'pause') { /* back to pause menu */ } if (G.state === 'paused' && m.dataset.ctx !== 'pause-menu') {} return; }
     const q = t.closest('[data-q]'); if (q) { G.settings.quality = q.dataset.q; saveSettings(); $$('#qseg button').forEach((b) => b.classList.toggle('sel', b === q)); toast('Graphics apply after restart'); G.needReload = true; return; }
     const tg = t.closest('[data-t]'); if (tg) { const k = tg.dataset.t; G.settings[k] = !G.settings[k]; tg.classList.toggle('on', G.settings[k]); saveSettings(); return; }
-    const a = t.closest('[data-act]'); if (a) { e.preventDefault(); const act = a.dataset.act; if (act === 'resume') resumeGame(); else if (act === 'settings') { m.dataset.ctx = 'settings'; openModal(settingsHTML()); } else if (act === 'quit') exitToLobby(); else if (act === 'again') { closeModal(); startMatch(); } else if (act === 'next') { closeModal(); startStory(+a.dataset.id); } else if (act === 'lobby') exitToLobby(); }
+    const a = t.closest('[data-act]'); if (a) { e.preventDefault(); const act = a.dataset.act; if (act === 'resume') resumeGame(); else if (act === 'settings') { m.dataset.ctx = 'settings'; openModal(settingsHTML()); } else if (act === 'quit') exitToLobby(); else if (act === 'again') { closeModal(); startMatch(); } else if (act === 'lobby') exitToLobby(); }
   });
   m.addEventListener('input', (e) => { const k = e.target.dataset && e.target.dataset.k; if (!k) return; G.settings[k] = +e.target.value; e.target.nextElementSibling.textContent = e.target.value; saveSettings(); if (k === 'volume') G.snd.setVolume(+e.target.value); if (k === 'fov' && G.camera) { G.camera.fov = +e.target.value; G.camera.updateProjectionMatrix(); } });
 }
@@ -39,10 +39,10 @@ function showEnd(r) {
 function startMatch() {
   if (G.needReload) { location.reload(); return; }
   if (!G.player) G.player = new Player(); if (G.match) G.match.dispose(); G.fx.clear(); G.hud.resetInput(); closeModal();
-  document.getElementById('lobby').classList.add('hide'); document.body.classList.add('playing'); G.match = G.storyMission ? new StoryMatch(G.storyMission) : new Match(G.profile.mode, G.profile.diff); G.state = 'play'; G.match.start(); G.hud.show(true);
+  document.getElementById('lobby').classList.add('hide'); document.body.classList.add('playing'); G.match = new Match(G.profile.mode, G.profile.diff); G.state = 'play'; G.match.start(); G.hud.show(true);
   if (TOUCH) { try { const d = document.documentElement; if (d.requestFullscreen && !document.fullscreenElement) d.requestFullscreen().catch(() => {}); screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {}); } catch {} } else { try { document.getElementById('gl').requestPointerLock(); } catch {} }
 }
-function exitToLobby() { closeModal(); try { document.exitPointerLock(); } catch {} if (G.match) { G.match.dispose(); G.match = null; } storyLeave(); G.fx.clear(); G.hud.show(false); G.hud.resetInput(); document.body.classList.remove('playing'); document.getElementById('lobby').classList.remove('hide'); G.state = 'lobby'; if (G.needReload) { location.reload(); return; } renderLobbyPane(); }
+function exitToLobby() { closeModal(); try { document.exitPointerLock(); } catch {} if (G.match) { G.match.dispose(); G.match = null; } G.fx.clear(); G.hud.show(false); G.hud.resetInput(); document.body.classList.remove('playing'); document.getElementById('lobby').classList.remove('hide'); G.state = 'lobby'; if (G.needReload) { location.reload(); return; } renderLobbyPane(); }
 
 /* --------------------------------- loop ---------------------------------- */
 let lastT = 0, _ema = 0.016, _dynT = 0, _dynWait = 3;
@@ -65,7 +65,7 @@ async function boot() {
   const bar_ = document.getElementById('bootbar'), msg = document.getElementById('bootmsg'), wait = () => new Promise((r) => setTimeout(r, 30)); const prog = (p, t) => { bar_.style.width = (p * 100).toFixed(0) + '%'; if (t) msg.textContent = t; };
   try {
     { const v = document.getElementById('ver'); if (v) v.textContent = 'v' + CFG.VERSION + ' · ' + G.settings.quality; } G.quality = G.settings.quality; initRenderer(document.getElementById('gl')); prog(0.05, 'Starting engine…'); await wait();
-    buildMaterials(); prog(0.1, 'Loading models…'); await loadAssets((p) => prog(0.1 + p * 0.5)); prog(0.62, 'Building city…'); await wait();
+    buildMaterials(); prog(0.1, 'Loading models…'); await Promise.all([loadAssets((p) => prog(0.1 + p * 0.5)), loadSkins()]); prog(0.62, 'Building city…'); await wait();
     buildCity(); prog(0.78, 'Mapping streets…'); await wait(); buildNav(); finalizeWorld(); buildPatrols(); setupLighting(); makeHotspots(); buildMinimapImage(); prog(0.9, 'Lighting…'); await wait();
     G.fx = new FX(G.scene); G.snd = new Snd(); G.snd.setVolume(G.settings.volume); initPost(); G.hud = new HUD(); initLobby(); bindLobby(); bindModal(); renderLobbyPane(); updateSun(0, 0);
     prog(1, 'Ready'); await wait(); document.getElementById('boot').classList.add('hide'); G.state = 'lobby'; requestAnimationFrame(frame);
